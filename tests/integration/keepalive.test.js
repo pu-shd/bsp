@@ -128,8 +128,8 @@ describe('Keepalive API Tests', () => {
         .expect(200);
 
       expect(response.body.success).toBe(true);
-      // Should match KEEPALIVE_INTERVAL_MINUTES if set, otherwise default to 60
-      const expectedInterval = parseInt(process.env.KEEPALIVE_INTERVAL_MINUTES) || 60;
+      // Should match KEEPALIVE_INTERVAL_MINUTES if set, otherwise default to 20
+      const expectedInterval = parseInt(process.env.KEEPALIVE_INTERVAL_MINUTES) || 20;
       expect(response.body.intervalMinutes).toBe(expectedInterval);
     });
   });
@@ -144,39 +144,19 @@ describe('Keepalive API Tests', () => {
       expect(response.body.error).toContain('not ready');
     });
 
-    test('should refresh session successfully when browser is ready', async () => {
-      // First create an interactive context
+    test('does not report a refresh when the browser is not logged in', async () => {
+      // A browser with no login used to count as "Session refreshed": the old
+      // keepalive loaded the front page, which anonymous visitors can see.
       await getTestTarget()
         .post('/login/interactive')
         .expect(200);
 
-      // Now try to refresh the session
-      const response = await getTestTarget()
-        .post('/session/keepalive')
-        .expect(200);
+      const response = await getTestTarget().post('/session/keepalive');
 
-      expect(response.body.success).toBe(true);
-      expect(response.body.message).toBe('Session refreshed');
-    });
-
-    test('should return session expiry information when available', async () => {
-      // Create interactive context
-      await getTestTarget()
-        .post('/login/interactive')
-        .expect(200);
-
-      // Refresh session
-      const response = await getTestTarget()
-        .post('/session/keepalive')
-        .expect(200);
-
-      expect(response.body.success).toBe(true);
-      // Session expiry might not always be present (depends on cookie type)
-      // Just verify the response structure is correct
-      if (response.body.sessionExpiry) {
-        expect(response.body.sessionExpiry).toHaveProperty('expiresDate');
-        expect(response.body.sessionExpiry).toHaveProperty('hoursUntilExpiry');
-      }
+      expect([409, 503]).toContain(response.status);
+      expect(response.body.success).toBe(false);
+      expect(['needs-login', 'uncertain']).toContain(response.body.session.state);
+      expect(response.body.message).not.toBe('Session refreshed');
     });
   });
 

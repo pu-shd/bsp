@@ -261,6 +261,32 @@ app.post('/login/load', authLimiter, async (req, res) => {
   }
 });
 
+// Sign this site instance in from the identity-provider cookies another
+// instance shared (CAS ticket-granting cookie, Entra stay-signed-in, Duo
+// trusted browser), with no prompt. 409 means a person has to log in via
+// noVNC; nothing is typed into a sign-in page.
+app.post('/login/sso', authLimiter, async (req, res) => {
+  try {
+    const result = await playwrightManager.signInFromSharedSso();
+    if (result.state === 'authenticated') {
+      playwrightManager.startKeepalive();
+      return res.json({ success: true, ...result, keepalive: playwrightManager.getKeepaliveStatus() });
+    }
+    if (result.state === 'needs-login') {
+      return res.status(409).json({
+        success: false,
+        ...result,
+        instructions: 'No usable shared sign-in. Log in via noVNC (POST /login/interactive, then /login/save); ' +
+          'every other site instance can then use POST /login/sso.'
+      });
+    }
+    res.status(503).json({ success: false, ...result });
+  } catch (error) {
+    console.error('SSO sign-in error:', error);
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
 // Debug screenshot
 app.get('/debug/screenshot', async (req, res) => {
   try {
@@ -334,10 +360,15 @@ app.post('/session/keepalive', async (req, res) => {
     const success = await playwrightManager.performKeepaliveRefresh();
 
     if (!success) {
-      return res.status(500).json({
+      const status = playwrightManager.getKeepaliveStatus();
+      const needsLogin = status.session && status.session.state === 'needs-login';
+      return res.status(needsLogin ? 409 : 503).json({
         success: false,
-        error: 'Keepalive refresh failed. Check server logs for details.',
-        circuitBreaker: playwrightManager.getKeepaliveStatus().circuitBreaker
+        error: needsLogin
+          ? 'Sign-in needed: log in via noVNC, or sign in on another site instance and call POST /login/sso.'
+          : 'Session could not be confirmed (site unreachable or unexpected answer). The saved session is kept.',
+        session: status.session,
+        circuitBreaker: status.circuitBreaker
       });
     }
 
@@ -355,6 +386,7 @@ app.post('/session/keepalive', async (req, res) => {
       success: true,
       message: 'Session refreshed',
       sessionExpiry: expiryInfo,
+      session: playwrightManager.getKeepaliveStatus().session,
       circuitBreaker: playwrightManager.getKeepaliveStatus().circuitBreaker
     });
   } catch (error) {
