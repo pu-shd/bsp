@@ -61,7 +61,8 @@ drives the installed Chrome or Edge (`BSP_BROWSER_CHANNEL`: `chrome` or
 `msedge`; default `msedge` on Windows, `chrome` elsewhere) with a throwaway
 profile. The site needs `BASE_URL`, `BSP_API_PORT` and `BSP_STORAGE_DIR`, no
 VNC ports. Install dependencies once with `PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1`
-set, then `npm ci`.
+set, then `npm ci`. On Windows, `setup-windows.cmd` does that and, if needed,
+puts a portable Node in `node\`. Then run `scripts\bsp-site.cmd`.
 
 - `up` starts `server.js` in the background. `bsp.pid` and `bsp.log` are in
   the site's storage folder. If `up` says the site stopped while starting, the

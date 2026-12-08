@@ -42,7 +42,10 @@ permissions and revisions apply as if a person had clicked.
 ## First steps in a session
 
 Work in the user's BSP clone. If you aren't already there, ask where it is.
-Every command below works the same in bash, zsh and Windows PowerShell:
+Every command below works the same in bash, zsh and Windows PowerShell. On
+Windows, if `node` is not found, BSP was set up with its own Node: use
+`scripts\bsp-site.cmd` in place of `node scripts/bsp-site.js`, and
+`node\node.exe` in place of `node`.
 
 ```
 node scripts/bsp-site.js list                     # configured sites (.env.<site>)
