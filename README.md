@@ -748,9 +748,8 @@ break them:
   "addPath": "media/add/document",
   "upload": { "maxBytes": 31457280, "allowedExtensions": ["pdf", "docx", "zip"], "zipFallback": true },
   "fields": {
-    "name": { "selector": "[name=\"name[0][value]\"]", "type": "text" },
-    "file": { "selector": "input[type=\"file\"][name=\"files[field_media_document_0]\"]", "type": "file", "required": true },
-    "status": { "selector": "[name=\"status[value]\"]", "type": "checkbox" }
+    "name": { "selector": "[name=\"name[0][value]\"]", "type": "text", "required": true },
+    "file": { "selector": "input[type=\"file\"][name=\"files[field_document_0]\"]", "type": "file", "required": true }
   }
 }
 ```
@@ -806,8 +805,8 @@ the run. The script exits non-zero if any file failed.
 | `--schema <path>` | Schema with the upload rules (default: the site schema) |
 | `--no-recursive` | Only the folder itself |
 | `--execute` | Upload (default is a dry run) |
-| `--published` / `--unpublished` | Force the published state |
-| `--no-name` | Let Drupal name the media (default: file name without extension) |
+| `--published` / `--unpublished` | Force the published state, on forms that have a Published checkbox |
+| `--no-name` | Let Drupal name the media (default: file name without extension). Fails on sites whose form requires a name, such as kornhauser |
 | `--limit <n>` | Only the first n files that need uploading |
 | `--resume` | Skip files the report lists as uploaded |
 | `--delay <ms>` | Delay between uploads (default: 1500) |
