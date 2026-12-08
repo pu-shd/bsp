@@ -14,6 +14,7 @@ An API for the Drupal UI when the actual API is MIA.
 - **CSV Import/Export**: Mapping-driven import, filtered export, and reproducible scheduling
 - **File Uploads**: Bulk-upload a folder as Drupal media, zipping what the site refuses, with a URL report
 - **Redirects**: Create or update URL redirects (Redirect module) in bulk from a CSV, and check each old URL lands
+- **Agent Skill**: [`skills/bsp`](#-use-with-an-ai-assistant) teaches Claude, Codex, Gemini and ChatGPT to drive BSP safely
 
 ## Quick Start
 
@@ -89,6 +90,46 @@ curl -X PUT -H "Content-Type: application/json" \
   http://localhost:3000/content/123 \
   -d '{"title": "Updated Title"}'
 ```
+
+---
+
+## 🤖 Use with an AI assistant
+
+The repo ships an [Agent Skill](https://agentskills.io/specification) in
+[`skills/bsp/`](skills/bsp/SKILL.md). It teaches an assistant to run BSP
+safely: site instances and sign-in, the API, the bulk scripts (dry run, then a
+canary, then the rest), redirects, uploads and site schemas. The skill never
+handles passwords. A person still signs in through noVNC.
+
+**Working inside this repo:** nothing to install. Claude Code finds the skill
+in `.claude/skills/`. Codex, Gemini CLI and other agents that read
+`.agents/skills/` find it there. Both are links to `skills/bsp`, so edit only
+`skills/bsp`.
+
+**Using it from another project:**
+
+| Assistant | How |
+|-----------|-----|
+| Claude Code | `/plugin marketplace add pu-shd/bsp`, then `/plugin install bsp@pu-shd-bsp` (or `/plugin install bsp --marketplace pu-shd/bsp`) |
+| Codex | `gh skill install pu-shd/bsp bsp --agent codex --scope user` |
+| Gemini CLI | `gemini skills install https://github.com/pu-shd/bsp.git --path skills/bsp` |
+| Other agents | `gh skill install pu-shd/bsp bsp --agent <agent>` (`gh skill install --help` lists them) |
+| ChatGPT, claude.ai | Build the zip with `node scripts/package-skill.js`, then upload `dist/bsp-skill.zip` as a skill |
+
+`gh skill` needs GitHub CLI 2.90 or later. ChatGPT reads standalone skills in
+its desktop app and in Codex. claude.ai takes the zip under Settings,
+Capabilities, Skills. The zip has one `bsp/` folder with one `SKILL.md`, as
+both uploaders require. Its files carry no permission bits, so they unpack
+readable.
+
+The skill describes running BSP, so the assistant needs a shell on a machine
+with this repo and a running instance. In a chat-only assistant it can explain
+and plan, but it can't call the API.
+
+`node scripts/package-skill.js --check` validates the skill against the Agent
+Skills rules (name, description length, no unreferenced files). The unit tests
+also check that every script, option and endpoint the skill names still
+exists.
 
 ---
 
@@ -1765,6 +1806,11 @@ If you use the Python examples, also run `conda env create -f environment.yml`.
 │   ├── batch-processor.js / .py   # Pagination and aggregation examples
 │   ├── mappings/                  # Field mapping specs
 │   └── templates/                 # Starter CSV files (see its README)
+├── skills/bsp/                    # Agent Skill (linked from .claude/skills and .agents/skills)
+├── .claude-plugin/                # Claude Code marketplace entry for the skill
+├── scripts/
+│   ├── bsp-site                   # One BSP instance per site
+│   └── package-skill.js           # Validate the skill; build the upload zip
 ├── schemas/                       # Content type field schemas
 │   └── sites/                     # Site-specific schemas (submodule; media uploads only)
 ├── tests/

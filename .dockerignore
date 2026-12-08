@@ -13,7 +13,8 @@ tmp/
 .git/
 .github/
 .gitignore
-.claude/
+.claude/*
+!.claude/skills
 
 # OS noise
 .DS_Store

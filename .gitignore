@@ -26,6 +26,13 @@ Thumbs.db
 *-report.csv
 *-report.csv.tmp
 
-# Local agent settings and notes (per-developer, never published)
-.claude/
+# Local agent settings and notes (per-developer, never published), except
+# the shared skill link in .claude/skills (see skills/bsp). The first line
+# overrides a global ignore of .claude/.
+!.claude/
+.claude/*
+!.claude/skills/
 CLAUDE.md
+
+# Packaged skill zips (scripts/package-skill.js)
+dist/
