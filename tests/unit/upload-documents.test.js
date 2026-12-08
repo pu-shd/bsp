@@ -15,7 +15,10 @@ const {
   verifyUrl,
   rowFromResult,
   readUploadedRows,
-  writeReport
+  writeReport,
+  readColumnMap,
+  isExcluded,
+  chooseName
 } = require('../../examples/upload-documents');
 const { uploadRules } = require('../../src/upload');
 const { parseCSV } = require('../../src/csv');
@@ -43,14 +46,14 @@ describe('upload-documents - parseArgs', () => {
     const options = parseArgs([]);
     expect(options).toMatchObject({
       execute: false, mediaType: 'document', recursive: true, report: 'upload-report.csv',
-      verify: true, setName: true, published: null, resume: false
+      verify: true, nameFrom: 'content', published: null, resume: false
     });
   });
 
   test('reads flags and a bare folder path', () => {
     const options = parseArgs(['docs', '--execute', '--unpublished', '--no-recursive', '--limit', '2', '--resume', '--no-verify', '--no-name']);
     expect(options).toMatchObject({
-      dir: 'docs', execute: true, published: false, recursive: false, limit: 2, resume: true, verify: false, setName: false
+      dir: 'docs', execute: true, published: false, recursive: false, limit: 2, resume: true, verify: false, nameFrom: 'none'
     });
   });
 
@@ -256,5 +259,48 @@ describe('upload-documents - report rows', () => {
   test('mediaNameFor drops the extension and folders', () => {
     expect(mediaNameFor(path.join('sub', 'Annual Report.v2.pdf'))).toBe('Annual Report.v2');
     expect(mediaNameFor('README')).toBe('README');
+  });
+});
+
+describe('upload-documents - names, sources and excludes', () => {
+  test('--name-from and --names are parsed and validated', () => {
+    expect(parseArgs(['--name-from', 'filename']).nameFrom).toBe('filename');
+    expect(() => parseArgs(['--name-from', 'title'])).toThrow(/content, filename or none/);
+    const options = parseArgs(['--names', 'n.csv', '--sources', 's.csv', '--exclude', 'a.txt', '--exclude', 'b/c.pdf']);
+    expect(options).toMatchObject({ names: 'n.csv', sources: 's.csv', exclude: ['a.txt', 'b/c.pdf'] });
+  });
+
+  test('chooseName prefers an override, then content, and honours filename/none', async () => {
+    const extract = vi.fn().mockResolvedValue({ title: 'New Jersey’s area-wide aTaxi system', source: 'first slide title' });
+    const overrides = new Map([['b.pdf', 'Hand-written name']]);
+    const content = { nameFrom: 'content' };
+
+    expect(await chooseName('b.pdf', '/d/b.pdf', content, overrides, extract)).toEqual({ name: 'Hand-written name', source: 'override' });
+    expect(await chooseName('aTaxi Presentation.pptx', '/d/a.pptx', content, overrides, extract))
+      .toEqual({ name: 'New Jersey’s area-wide aTaxi system', source: 'first slide title' });
+    expect(await chooseName('sub/aTaxi Presentation.pptx', '/d/a', { nameFrom: 'filename' }, overrides, extract))
+      .toEqual({ name: 'aTaxi Presentation', source: 'file name' });
+    expect((await chooseName('a.pdf', '/d/a', { nameFrom: 'none' }, overrides, extract)).name).toBe('');
+    expect(extract).toHaveBeenCalledTimes(1);
+  });
+
+  test('chooseName passes on extraction warnings', async () => {
+    const extract = vi.fn().mockResolvedValue({ title: 'a', source: 'file name', warning: 'install poppler' });
+    expect(await chooseName('a.pdf', '/d/a.pdf', { nameFrom: 'content' }, new Map(), extract))
+      .toMatchObject({ warning: 'install poppler' });
+  });
+
+  test('readColumnMap reads an edited report and ignores blank names', () => {
+    const file = path.join(tmp, 'edited.csv');
+    fs.writeFileSync(file, 'file,status,name\na.pdf,planned,Better Name\nb.pdf,planned,\n');
+    expect([...readColumnMap(file, 'name')]).toEqual([['a.pdf', 'Better Name']]);
+    expect(() => readColumnMap(file, 'original_url')).toThrow(/needs "file" and "original_url"/);
+  });
+
+  test('isExcluded matches a relative path or a base name', () => {
+    expect(isExcluded('recovery-index.txt', ['recovery-index.txt'])).toBe(true);
+    expect(isExcluded(path.join('sub', 'a.pdf'), ['sub/a.pdf'])).toBe(true);
+    expect(isExcluded(path.join('sub', 'a.pdf'), ['a.pdf'])).toBe(true);
+    expect(isExcluded(path.join('sub', 'a.pdf'), ['other/a.pdf'])).toBe(false);
   });
 });

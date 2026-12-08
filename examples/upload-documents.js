@@ -4,6 +4,10 @@
  * Bulk-upload a folder of files (docx, pdf, ...) as Drupal media and write a
  * report with each file's public URL, or the reason it failed.
  *
+ * Each media item is named for its content: a deck's first slide title, a
+ * PDF's largest first-page text, and so on (see src/titles.js), falling back
+ * to the file name without its extension. Override any name with --names.
+ *
  * The site schema (schemas/sites/<host>/<type>.json, host from BASE_URL) sets
  * the upload rules: the size cap, the allowed extensions, and whether files
  * that break them are zipped first. A zip that is still over the cap fails.
@@ -15,6 +19,7 @@
  *   node examples/upload-documents.js --dir ~/Documents/to-upload
  *   node examples/upload-documents.js --dir <dir> --execute --limit 1
  *   node examples/upload-documents.js --dir <dir> --execute --resume
+ *   node examples/upload-documents.js --dir <dir> --names edited-report.csv --sources sources.csv
  *
  * Prerequisites:
  *   1. Docker container running: docker-compose up -d
@@ -25,6 +30,7 @@ const fs = require('fs');
 const path = require('path');
 
 const { parseCSV, formatCSV } = require('../src/csv');
+const { extractTitle, fileNameTitle } = require('../src/titles');
 const { createZip } = require('../src/zip');
 const {
   SCHEMAS_ROOT,
@@ -41,7 +47,10 @@ const { DEFAULT_API_BASE, apiRequest, ensureAuthenticated, sleep } = require('..
 const DEFAULT_TYPE = 'document';
 const DEFAULT_DELAY_MS = 1500;
 const DEFAULT_REPORT = 'upload-report.csv';
-const REPORT_COLUMNS = ['file', 'size_bytes', 'uploaded_as', 'status', 'url', 'media_id', 'note'];
+const REPORT_COLUMNS = [
+  'file', 'original_url', 'status', 'url', 'name', 'name_source', 'media_id', 'uploaded_as', 'size_bytes', 'note'
+];
+const NAME_SOURCES = new Set(['content', 'filename', 'none']);
 
 // --- argument parsing ---
 
@@ -53,7 +62,10 @@ function parseArgs(argv) {
     recursive: true,
     execute: false,
     published: null,
-    setName: true,
+    nameFrom: 'content',
+    names: null,
+    sources: null,
+    exclude: [],
     limit: null,
     resume: false,
     delayMs: DEFAULT_DELAY_MS,
@@ -80,7 +92,16 @@ function parseArgs(argv) {
       case '--dry-run': options.execute = false; break;
       case '--published': options.published = true; break;
       case '--unpublished': options.published = false; break;
-      case '--no-name': options.setName = false; break;
+      case '--no-name': options.nameFrom = 'none'; break;
+      case '--name-from':
+        options.nameFrom = next();
+        if (!NAME_SOURCES.has(options.nameFrom)) {
+          throw new Error('--name-from must be content, filename or none');
+        }
+        break;
+      case '--names': options.names = next(); break;
+      case '--sources': options.sources = next(); break;
+      case '--exclude': options.exclude.push(next()); break;
       case '--limit':
         options.limit = parseInt(next(), 10);
         if (!Number.isInteger(options.limit) || options.limit < 1) {
@@ -168,9 +189,40 @@ function listFiles(dir, recursive = true) {
  * Media name for a file: its name without the extension.
  */
 function mediaNameFor(file) {
-  const base = path.basename(file);
-  const ext = path.extname(base);
-  return (ext ? base.slice(0, -ext.length) : base).trim() || base;
+  return fileNameTitle(file);
+}
+
+/**
+ * Read a CSV with a "file" column into a Map of file -> value of `column`.
+ * Blank values are left out, so an edited report can override only some names.
+ */
+function readColumnMap(csvPath, column) {
+  const { headers, rows } = parseCSV(fs.readFileSync(csvPath, 'utf8'));
+  if (!headers.includes('file') || !headers.includes(column)) {
+    throw new Error(`${csvPath} needs "file" and "${column}" columns (has: ${headers.join(', ')})`);
+  }
+  return new Map(rows.filter(row => row.file && row[column]).map(row => [row.file, row[column]]));
+}
+
+/**
+ * True when a file matches an --exclude entry, by relative path or base name.
+ */
+function isExcluded(rel, excludes) {
+  const normalized = rel.split(path.sep).join('/');
+  return excludes.some(entry => entry === normalized || entry === path.basename(rel));
+}
+
+/**
+ * Choose the media name for a file.
+ *
+ * @returns {Promise<{name: string, source: string, warning?: string}>}
+ */
+async function chooseName(rel, absPath, options, overrides, extract = extractTitle) {
+  if (overrides.has(rel)) return { name: overrides.get(rel), source: 'override' };
+  if (options.nameFrom === 'none') return { name: '', source: 'Drupal default' };
+  if (options.nameFrom === 'filename') return { name: fileNameTitle(rel), source: 'file name' };
+  const found = await extract(absPath);
+  return { name: found.title, source: found.source, ...(found.warning ? { warning: found.warning } : {}) };
 }
 
 /**
@@ -303,7 +355,15 @@ Options:
   --execute          Upload (default is a dry run)
   --published        Publish the new media
   --unpublished      Leave the new media unpublished
-  --no-name          Let Drupal name the media (default: file name without extension)
+  --name-from <x>    content (default): title from the file's content, falling
+                     back to the file name; filename: file name without
+                     extension; none: let Drupal name it
+  --no-name          Same as --name-from none
+  --names <csv>      Name overrides: a CSV with file and name columns, such as
+                     an edited copy of the report. Blank names are ignored.
+  --sources <csv>    CSV with file and original_url columns, copied into the
+                     report (for building redirects)
+  --exclude <path>   Leave out a file, by relative path or base name (repeatable)
   --limit <n>        Only the first n files that need uploading (canary)
   --resume           Skip files the report already lists as uploaded
   --delay <ms>       Delay between uploads (default: ${DEFAULT_DELAY_MS})
@@ -333,7 +393,9 @@ async function main() {
   const { schemaPath, rules } = loadSchema(options);
   const reportPath = path.resolve(options.report);
   const previous = options.resume ? readUploadedRows(reportPath) : new Map();
-  const files = listFiles(dir, options.recursive);
+  const overrides = options.names ? readColumnMap(path.resolve(options.names), 'name') : new Map();
+  const sources = options.sources ? readColumnMap(path.resolve(options.sources), 'original_url') : new Map();
+  const files = listFiles(dir, options.recursive).filter(rel => !isExcluded(rel, options.exclude));
 
   console.log('Upload documents');
   console.log('================');
@@ -343,6 +405,8 @@ async function main() {
   console.log(`Schema:  ${schemaPath}`);
   console.log(`Limit:   ${formatBytes(rules.maxBytes)}; types: ${[...rules.allowedExtensions].join(' ')}`);
   console.log(`Zip:     ${rules.zipFallback ? 'files over the limit or of other types are zipped' : 'off'}`);
+  console.log(`Names:   ${options.nameFrom}${overrides.size ? ` (${overrides.size} overrides)` : ''}`);
+  if (sources.size) console.log(`Sources: ${sources.size} original URLs`);
   console.log(`Mode:    ${options.execute ? 'EXECUTE (files will be uploaded)' : 'DRY RUN (nothing uploaded)'}`);
   console.log(`Files:   ${files.length}${previous.size ? ` (${previous.size} already uploaded, resuming)` : ''}`);
   console.log(`Report:  ${reportPath}`);
@@ -370,7 +434,10 @@ async function main() {
       continue;
     }
 
-    const base = { file: rel, size_bytes: String(size), uploaded_as: '', status: '', url: '', media_id: '', note: '' };
+    const base = {
+      file: rel, original_url: sources.get(rel.split(path.sep).join('/')) || sources.get(rel) || '',
+      status: '', url: '', name: '', name_source: '', media_id: '', uploaded_as: '', size_bytes: String(size), note: ''
+    };
 
     if (options.limit !== null && attempted >= options.limit) {
       rows.push({ ...base, status: 'skipped', note: `not attempted (--limit ${options.limit})` });
@@ -383,6 +450,13 @@ async function main() {
       prepared = prepareFile(absPath, size, rules);
     } catch (error) {
       prepared = { status: 'failed', note: `could not read file: ${error.message}` };
+    }
+
+    if (prepared.status !== 'skipped') {
+      const chosen = await chooseName(rel, absPath, options, overrides);
+      base.name = chosen.name;
+      base.name_source = chosen.source;
+      if (chosen.warning) prepared.note = [prepared.note, chosen.warning].filter(Boolean).join('; ');
     }
 
     if (prepared.status !== 'ready') {
@@ -399,7 +473,7 @@ async function main() {
     if (!options.execute) {
       rows.push({ ...base, status: 'planned', note: prepared.note });
       counts.planned++;
-      console.log(`${label} ... would upload ${prepared.uploadName} (${formatBytes(prepared.data.length)})` +
+      console.log(`${label} ... would upload ${prepared.uploadName} (${formatBytes(prepared.data.length)}) as "${base.name}"` +
         (prepared.note ? ` - ${prepared.note}` : ''));
       writeReport(reportPath, rows);
       continue;
@@ -411,7 +485,7 @@ async function main() {
       const result = await uploadFile(options.apiBase, options.mediaType, {
         uploadName: prepared.uploadName,
         data: prepared.data,
-        name: options.setName ? mediaNameFor(rel) : null,
+        name: base.name || null,
         published: options.published
       });
       row = rowFromResult(base, result, prepared);
@@ -458,6 +532,9 @@ module.exports = {
   loadSchema,
   listFiles,
   mediaNameFor,
+  readColumnMap,
+  isExcluded,
+  chooseName,
   prepareFile,
   uploadFile,
   extraHeaders,
