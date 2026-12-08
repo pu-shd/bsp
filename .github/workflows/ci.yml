@@ -59,9 +59,34 @@ jobs:
       shell: pwsh
       env:
         NODE_ENV: test
+        # Start the installed Edge for real in tests/unit/native-smoke.test.js
+        BSP_NATIVE_SMOKE: msedge
       run: |
-        npx vitest run tests/unit/bsp-site.test.js tests/unit/install-chatgpt-plugin.test.js tests/unit/session-secrets.test.js
+        npx vitest run tests/unit/bsp-site.test.js tests/unit/bsp-site-native.test.js tests/unit/runtime.test.js `
+          tests/unit/native-browser.test.js tests/unit/native-smoke.test.js `
+          tests/unit/install-chatgpt-plugin.test.js tests/unit/session-secrets.test.js
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+    - name: Run a native instance with Edge, then stop it
+      shell: pwsh
+      run: |
+        function Expect($text, $pattern) { if ($text -notmatch $pattern) { throw "expected /$pattern/ in: $text" } }
+        function BspEdge { @(Get-CimInstance Win32_Process -Filter "Name = 'msedge.exe'" | Where-Object { $_.CommandLine -match 'playwright' }).Count }
+        Set-Content .env.smoke "BASE_URL=https://example.com`nBSP_RUNTIME=native`nBSP_API_PORT=3999`nBSP_STORAGE_DIR=./storage/smoke"
+        Expect (node scripts/bsp-site.js --dry-run up smoke | Out-String) 'would start: .*server\.js \(msedge'
+        node scripts/bsp-site.js up smoke
+        if ($LASTEXITCODE -ne 0) { Get-Content storage/smoke/bsp.log -Tail 40; exit 1 }
+        Expect (node scripts/bsp-site.js call smoke GET /health | Out-String) '"runtime": "native"'
+        # Loading a session starts Edge inside the server
+        node scripts/bsp-site.js call smoke POST /login/load | Out-Null
+        if ((BspEdge) -lt 1) { Get-Content storage/smoke/bsp.log -Tail 40; throw 'the server did not start Edge' }
+        Expect (node scripts/bsp-site.js up smoke | Out-String) 'already running'
+        node scripts/bsp-site.js down smoke
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        Start-Sleep -Seconds 3
+        if (Get-NetTCPConnection -LocalPort 3999 -State Listen -ErrorAction SilentlyContinue) { throw 'port 3999 is still open' }
+        if ((BspEdge) -ne 0) { throw 'Edge kept running after down' }
+        Expect (node scripts/bsp-site.js status smoke | Out-String) 'smoke: not running'
 
     - name: Check the plugin and the Node site script in PowerShell
       shell: pwsh

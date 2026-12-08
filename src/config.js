@@ -5,6 +5,8 @@
  * failing later, mid-operation, against the wrong site.
  */
 
+const { runtimeErrors } = require('./runtime');
+
 // The value shipped in example.env; starting with it means .env was copied
 // but never edited.
 const PLACEHOLDER_HOSTS = new Set(['your-drupal-site.com']);
@@ -65,6 +67,8 @@ function validateConfig(env) {
       errors.push(`${name} must be a comma-separated list of host names (a leading "*." matches subdomains), got "${value}".`);
     }
   }
+
+  errors.push(...runtimeErrors(env));
 
   return errors;
 }

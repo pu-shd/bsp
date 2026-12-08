@@ -3,6 +3,7 @@ const fs = require('fs').promises;
 const fsSync = require('fs'); // For synchronous operations like appendFileSync
 const path = require('path');
 const { randomUUID } = require('crypto');
+const { runtimeSettings } = require('./runtime');
 const { validateContentRequest } = require('./validation');
 const {
   MAX_REQUEST_BYTES,
@@ -134,7 +135,9 @@ class PlaywrightManager {
     this.browser = null;
     this.context = null;
     this.page = null;
-    this.storageDir = path.join(process.cwd(), 'storage');
+    this.runtime = runtimeSettings();
+    this.browserHeadless = null; // native mode: whether the running browser is hidden
+    this.storageDir = this.runtime.storageDir;
     this.storageStatePath = path.join(this.storageDir, 'storageState.json');
     this.display = process.env.DISPLAY || ':99';
     this.keepaliveInterval = null;
@@ -160,7 +163,7 @@ class PlaywrightManager {
       lastAuthenticatedAt: null, lastProviderRefreshAt: null
     };
     // Provider cookies shared by every site instance (see docker-compose.yml)
-    this.sharedSsoPath = path.join(process.cwd(), 'shared', 'sso-cookies.json');
+    this.sharedSsoPath = path.join(this.runtime.sharedDir, 'sso-cookies.json');
     this.sharedSsoMtime = 0;
   }
 
@@ -254,7 +257,45 @@ class PlaywrightManager {
     }
   }
 
-  async launchBrowser() {
+  /**
+   * Natively, BSP drives the system's Chrome or Edge with a throwaway profile
+   * (never the user's own). It runs hidden, and opens a window on the user's
+   * screen only for an interactive sign-in.
+   */
+  async launchNativeBrowser({ visible = false } = {}) {
+    const headless = !visible;
+    if (this.browser && this.browserHeadless === headless) return this.browser;
+    if (this.browser) await this.closeBrowserOnly();
+    console.log(`Launching ${this.runtime.channel} (${headless ? 'hidden' : 'visible window'})`);
+    try {
+      this.browser = await chromium.launch({
+        channel: this.runtime.channel,
+        headless,
+        args: ['--no-first-run', '--no-default-browser-check', '--window-size=1280,800']
+      });
+    } catch (error) {
+      const name = this.runtime.channel === 'msedge' ? 'Microsoft Edge' : 'Google Chrome';
+      throw new Error(`Could not start ${name} (${error.message.split('\n')[0]}). ` +
+        `Install ${name}, or set BSP_BROWSER_CHANNEL to ${this.runtime.channel === 'msedge' ? 'chrome' : 'msedge'}.`);
+    }
+    this.browserHeadless = headless;
+    return this.browser;
+  }
+
+  /** Close the browser but keep keepalive settings and state (native window switch). */
+  async closeBrowserOnly() {
+    const browser = this.browser;
+    this.browser = null;
+    this.context = null;
+    this.page = null;
+    this.browserHeadless = null;
+    if (browser) await withTimeout(browser.close(), TIMEOUTS.SHUTDOWN, 'Browser close').catch(() => {});
+  }
+
+  async launchBrowser(options = {}) {
+    if (this.runtime.native) {
+      return this.launchNativeBrowser(options);
+    }
     if (this.browser) {
       return this.browser;
     }
@@ -308,7 +349,7 @@ class PlaywrightManager {
   async createInteractiveContext() {
     console.log('Creating interactive context...');
     await this.ensureStorageDir();
-    const browser = await this.launchBrowser();
+    const browser = await this.launchBrowser({ visible: true });
     console.log('Browser instance obtained:', !!browser);
 
     // Create fresh context for interactive login (don't load existing storageState)
@@ -405,6 +446,17 @@ class PlaywrightManager {
     console.log('Storage state saved');
   }
 
+  /**
+   * Natively, after a person signs in in a visible window and the session is
+   * saved, carry on hidden with that session.
+   */
+  async continueInBackground() {
+    if (!this.runtime.native || this.browserHeadless !== false) return false;
+    await this.closeBrowserOnly();
+    await this.loadAuthenticatedContext();
+    return true;
+  }
+
   async checkAuthentication() {
     if (!this.page) {
       return { authenticated: false, reason: 'No active page' };
@@ -466,7 +518,7 @@ class PlaywrightManager {
       throw new Error('No active page for screenshot');
     }
 
-    const screenshotPath = path.join('/tmp', filename);
+    const screenshotPath = path.join(this.runtime.tmpDir, filename);
     await this.page.screenshot({ path: screenshotPath, fullPage: true });
     return screenshotPath;
   }
@@ -1370,6 +1422,7 @@ class PlaywrightManager {
       console.error('Error closing browser:', error.message);
     } finally {
       this.browser = null;
+      this.browserHeadless = null;
     }
 
     console.log('PlaywrightManager cleanup completed');
@@ -1382,87 +1435,87 @@ class PlaywrightManager {
   async getContentDetail(nodeId) {
     try {
       this.debugLog('getContentDetail method STARTED with nodeId:', nodeId);
-      this.debugFileLog('/tmp/content_detail.log', `getContentDetail called with nodeId: ${nodeId}\n`);
+      this.debugFileLog(path.join(this.runtime.tmpDir, 'content_detail.log'), `getContentDetail called with nodeId: ${nodeId}\n`);
 
       if (!this.page) {
-        this.debugFileLog('/tmp/content_detail.log', 'No active page available\n');
+        this.debugFileLog(path.join(this.runtime.tmpDir, 'content_detail.log'), 'No active page available\n');
         throw new Error('No active page for content detail extraction');
       }
 
       // Get the base URL from environment
       const baseUrl = process.env.BASE_URL;
       if (!baseUrl) {
-        this.debugFileLog('/tmp/content_detail.log', 'BASE_URL not set\n');
+        this.debugFileLog(path.join(this.runtime.tmpDir, 'content_detail.log'), 'BASE_URL not set\n');
         throw new Error('BASE_URL environment variable is required for content detail extraction');
       }
 
-      this.debugFileLog('/tmp/content_detail.log', `BASE_URL: ${baseUrl}\n`);
-      this.debugFileLog('/tmp/content_detail.log', `Current page URL before navigation: ${await this.page.url()}\n`);
+      this.debugFileLog(path.join(this.runtime.tmpDir, 'content_detail.log'), `BASE_URL: ${baseUrl}\n`);
+      this.debugFileLog(path.join(this.runtime.tmpDir, 'content_detail.log'), `Current page URL before navigation: ${await this.page.url()}\n`);
 
       // Always navigate to base URL first to ensure we're on the correct domain
-      this.debugFileLog('/tmp/content_detail.log', `Navigating to base URL: ${baseUrl}\n`);
+      this.debugFileLog(path.join(this.runtime.tmpDir, 'content_detail.log'), `Navigating to base URL: ${baseUrl}\n`);
       await this.page.goto(baseUrl, { waitUntil: 'domcontentloaded', timeout: 30000 });
-      this.debugFileLog('/tmp/content_detail.log', `After base URL navigation, current URL: ${await this.page.url()}\n`);
+      this.debugFileLog(path.join(this.runtime.tmpDir, 'content_detail.log'), `After base URL navigation, current URL: ${await this.page.url()}\n`);
 
       // Try edit interface first
       const editUrl = this.buildUrl(baseUrl, `node/${nodeId}/edit`);
-      this.debugFileLog('/tmp/content_detail.log', `Attempting to access content via edit URL: ${editUrl}\n`);
+      this.debugFileLog(path.join(this.runtime.tmpDir, 'content_detail.log'), `Attempting to access content via edit URL: ${editUrl}\n`);
 
       try {
-        this.debugFileLog('/tmp/content_detail.log', 'Navigating to edit URL...\n');
+        this.debugFileLog(path.join(this.runtime.tmpDir, 'content_detail.log'), 'Navigating to edit URL...\n');
         await this.page.goto(editUrl, { waitUntil: 'domcontentloaded', timeout: TIMEOUTS.NAVIGATION });
-        this.debugFileLog('/tmp/content_detail.log', `After edit URL navigation, current URL: ${await this.page.url()}\n`);
+        this.debugFileLog(path.join(this.runtime.tmpDir, 'content_detail.log'), `After edit URL navigation, current URL: ${await this.page.url()}\n`);
 
         // Check if we successfully reached the edit page
         const currentUrl = this.page.url();
         const isEditPage = currentUrl.includes(`/node/${nodeId}/edit`) || currentUrl.includes('edit');
 
         if (isEditPage) {
-          this.debugFileLog('/tmp/content_detail.log', 'Successfully accessed edit page, extracting content details\n');
+          this.debugFileLog(path.join(this.runtime.tmpDir, 'content_detail.log'), 'Successfully accessed edit page, extracting content details\n');
 
           // Extract content using DOM scraping
           const contentData = await this.extractContentFromPage(nodeId, 'edit');
-          this.debugFileLog('/tmp/content_detail.log', `Extraction complete, returning success\n`);
+          this.debugFileLog(path.join(this.runtime.tmpDir, 'content_detail.log'), `Extraction complete, returning success\n`);
           return {
             success: true,
             content: contentData
           };
         } else {
-          this.debugFileLog('/tmp/content_detail.log', `Edit page not accessible, current URL: ${currentUrl}\n`);
+          this.debugFileLog(path.join(this.runtime.tmpDir, 'content_detail.log'), `Edit page not accessible, current URL: ${currentUrl}\n`);
           throw new Error('Edit page not accessible');
         }
       } catch (editError) {
-        this.debugFileLog('/tmp/content_detail.log', `Edit interface not accessible: ${editError.message}\n`);
+        this.debugFileLog(path.join(this.runtime.tmpDir, 'content_detail.log'), `Edit interface not accessible: ${editError.message}\n`);
 
         // Fallback to view interface
         const viewUrl = this.buildUrl(baseUrl, `node/${nodeId}`);
-        this.debugFileLog('/tmp/content_detail.log', `Attempting to access content via view URL: ${viewUrl}\n`);
+        this.debugFileLog(path.join(this.runtime.tmpDir, 'content_detail.log'), `Attempting to access content via view URL: ${viewUrl}\n`);
 
-        this.debugFileLog('/tmp/content_detail.log', 'Navigating to view URL...\n');
+        this.debugFileLog(path.join(this.runtime.tmpDir, 'content_detail.log'), 'Navigating to view URL...\n');
         await this.page.goto(viewUrl, { waitUntil: 'domcontentloaded', timeout: TIMEOUTS.NAVIGATION });
-        this.debugFileLog('/tmp/content_detail.log', `After view URL navigation, current URL: ${await this.page.url()}\n`);
+        this.debugFileLog(path.join(this.runtime.tmpDir, 'content_detail.log'), `After view URL navigation, current URL: ${await this.page.url()}\n`);
 
         // Check if we reached the view page
         const currentUrl = this.page.url();
         const isViewPage = currentUrl.includes(`/node/${nodeId}`) && !currentUrl.includes('/edit');
 
         if (isViewPage) {
-          this.debugFileLog('/tmp/content_detail.log', 'Successfully accessed view page, extracting content details\n');
+          this.debugFileLog(path.join(this.runtime.tmpDir, 'content_detail.log'), 'Successfully accessed view page, extracting content details\n');
 
           // Extract content using DOM scraping
           const contentData = await this.extractContentFromPage(nodeId, 'view');
-          this.debugFileLog('/tmp/content_detail.log', `Extraction complete, returning success\n`);
+          this.debugFileLog(path.join(this.runtime.tmpDir, 'content_detail.log'), `Extraction complete, returning success\n`);
           return {
             success: true,
             content: contentData
           };
         } else {
-          this.debugFileLog('/tmp/content_detail.log', `View page not accessible either, current URL: ${currentUrl}\n`);
+          this.debugFileLog(path.join(this.runtime.tmpDir, 'content_detail.log'), `View page not accessible either, current URL: ${currentUrl}\n`);
           throw new Error('Could not access content via edit or view interfaces');
         }
       }
     } catch (error) {
-      this.debugFileLog('/tmp/content_detail.log', `Error getting content detail: ${error.message}\n`);
+      this.debugFileLog(path.join(this.runtime.tmpDir, 'content_detail.log'), `Error getting content detail: ${error.message}\n`);
       return {
         success: false,
         error: error.message,
@@ -1963,30 +2016,30 @@ class PlaywrightManager {
   async updateContent(nodeId, updates) {
     try {
       this.debugLog('updateContent method STARTED with nodeId:', nodeId);
-      this.debugFileLog('/tmp/content_update.log', `updateContent called with nodeId: ${nodeId}\n`);
-      this.debugFileLog('/tmp/content_update.log', `Updates: ${JSON.stringify(updates)}\n`);
+      this.debugFileLog(path.join(this.runtime.tmpDir, 'content_update.log'), `updateContent called with nodeId: ${nodeId}\n`);
+      this.debugFileLog(path.join(this.runtime.tmpDir, 'content_update.log'), `Updates: ${JSON.stringify(updates)}\n`);
 
       if (!this.page) {
-        this.debugFileLog('/tmp/content_update.log', 'No active page available\n');
+        this.debugFileLog(path.join(this.runtime.tmpDir, 'content_update.log'), 'No active page available\n');
         throw new Error('No active page for content update');
       }
 
       // Get the base URL from environment
       const baseUrl = process.env.BASE_URL;
       if (!baseUrl) {
-        this.debugFileLog('/tmp/content_update.log', 'BASE_URL not set\n');
+        this.debugFileLog(path.join(this.runtime.tmpDir, 'content_update.log'), 'BASE_URL not set\n');
         throw new Error('BASE_URL environment variable is required for content update');
       }
 
       // Navigate to edit page
       const editUrl = this.buildUrl(baseUrl, `node/${nodeId}/edit`);
-      this.debugFileLog('/tmp/content_update.log', `Navigating to edit URL: ${editUrl}\n`);
+      this.debugFileLog(path.join(this.runtime.tmpDir, 'content_update.log'), `Navigating to edit URL: ${editUrl}\n`);
 
       await this.page.goto(editUrl, { waitUntil: 'domcontentloaded', timeout: TIMEOUTS.NAVIGATION });
 
       // Wait for the form to be fully loaded
       await this.page.waitForSelector('form', { timeout: TIMEOUTS.FORM_LOAD });
-      this.debugFileLog('/tmp/content_update.log', 'Edit form loaded\n');
+      this.debugFileLog(path.join(this.runtime.tmpDir, 'content_update.log'), 'Edit form loaded\n');
 
       // Check if we successfully reached the edit page
       const currentUrl = this.page.url();
@@ -1998,20 +2051,20 @@ class PlaywrightManager {
 
       // Load schema for content type if available
       const contentType = await this.detectContentType();
-      this.debugFileLog('/tmp/content_update.log', `Detected content type: ${contentType}\n`);
+      this.debugFileLog(path.join(this.runtime.tmpDir, 'content_update.log'), `Detected content type: ${contentType}\n`);
 
       const schema = await this.loadSchemaForContentType(contentType);
-      this.debugFileLog('/tmp/content_update.log', `Schema loaded: ${schema ? 'yes' : 'no'}\n`);
+      this.debugFileLog(path.join(this.runtime.tmpDir, 'content_update.log'), `Schema loaded: ${schema ? 'yes' : 'no'}\n`);
 
       // Update fields based on schema or field names
       const updateResults = await this.updateFormFields(updates, schema);
-      this.debugFileLog('/tmp/content_update.log', `Fields updated: ${JSON.stringify(updateResults)}\n`);
+      this.debugFileLog(path.join(this.runtime.tmpDir, 'content_update.log'), `Fields updated: ${JSON.stringify(updateResults)}\n`);
 
       // Nothing resolved to a real form field - saving here would re-save the
       // node unchanged and hide the fact that the update never applied.
       if (updateResults.updated.length === 0) {
         const reasons = updateResults.skipped.map(field => `${field.field}: ${field.reason}`).join('; ');
-        this.debugFileLog('/tmp/content_update.log', `No fields updated, skipping save. ${reasons}\n`);
+        this.debugFileLog(path.join(this.runtime.tmpDir, 'content_update.log'), `No fields updated, skipping save. ${reasons}\n`);
 
         return {
           success: false,
@@ -2023,7 +2076,7 @@ class PlaywrightManager {
       }
 
       // Submit the form
-      this.debugFileLog('/tmp/content_update.log', 'Submitting form...\n');
+      this.debugFileLog(path.join(this.runtime.tmpDir, 'content_update.log'), 'Submitting form...\n');
 
       // Look for the Save button (Drupal typically uses "Save" as button text)
       const saveButton = this.page.locator('input[type="submit"][value*="Save"], button[type="submit"]:has-text("Save")').first();
@@ -2040,7 +2093,7 @@ class PlaywrightManager {
           this.debugLog('Network idle timeout, checking for success indicators');
         }
 
-        this.debugFileLog('/tmp/content_update.log', 'Form submitted successfully\n');
+        this.debugFileLog(path.join(this.runtime.tmpDir, 'content_update.log'), 'Form submitted successfully\n');
 
         return {
           success: true,
@@ -2055,7 +2108,7 @@ class PlaywrightManager {
       }
 
     } catch (error) {
-      this.debugFileLog('/tmp/content_update.log', `Error updating content: ${error.message}\n`);
+      this.debugFileLog(path.join(this.runtime.tmpDir, 'content_update.log'), `Error updating content: ${error.message}\n`);
       return {
         success: false,
         error: error.message,
@@ -2075,18 +2128,18 @@ class PlaywrightManager {
   async createContent(contentType, fields) {
     try {
       this.debugLog('createContent method STARTED with contentType:', contentType);
-      this.debugFileLog('/tmp/content_create.log', `createContent called with contentType: ${contentType}\n`);
-      this.debugFileLog('/tmp/content_create.log', `Fields: ${JSON.stringify(fields)}\n`);
+      this.debugFileLog(path.join(this.runtime.tmpDir, 'content_create.log'), `createContent called with contentType: ${contentType}\n`);
+      this.debugFileLog(path.join(this.runtime.tmpDir, 'content_create.log'), `Fields: ${JSON.stringify(fields)}\n`);
 
       if (!this.page) {
-        this.debugFileLog('/tmp/content_create.log', 'No active page available\n');
+        this.debugFileLog(path.join(this.runtime.tmpDir, 'content_create.log'), 'No active page available\n');
         throw new Error('No active page for content creation');
       }
 
       // Get the base URL from environment
       const baseUrl = process.env.BASE_URL;
       if (!baseUrl) {
-        this.debugFileLog('/tmp/content_create.log', 'BASE_URL not set\n');
+        this.debugFileLog(path.join(this.runtime.tmpDir, 'content_create.log'), 'BASE_URL not set\n');
         throw new Error('BASE_URL environment variable is required for content creation');
       }
 
@@ -2097,7 +2150,7 @@ class PlaywrightManager {
       }
 
       // First, verify the content type exists
-      this.debugFileLog('/tmp/content_create.log', 'Verifying content type exists...\n');
+      this.debugFileLog(path.join(this.runtime.tmpDir, 'content_create.log'), 'Verifying content type exists...\n');
       const contentTypesResult = await this.queryContentTypes();
 
       if (!contentTypesResult.success) {
@@ -2115,17 +2168,17 @@ class PlaywrightManager {
         );
       }
 
-      this.debugFileLog('/tmp/content_create.log', `Content type "${contentType}" verified\n`);
+      this.debugFileLog(path.join(this.runtime.tmpDir, 'content_create.log'), `Content type "${contentType}" verified\n`);
 
       // Navigate to content creation page
       const createUrl = this.buildUrl(baseUrl, `node/add/${contentType}`);
-      this.debugFileLog('/tmp/content_create.log', `Navigating to create URL: ${createUrl}\n`);
+      this.debugFileLog(path.join(this.runtime.tmpDir, 'content_create.log'), `Navigating to create URL: ${createUrl}\n`);
 
       await this.page.goto(createUrl, { waitUntil: 'domcontentloaded', timeout: TIMEOUTS.NAVIGATION });
 
       // Wait for the form to be fully loaded
       await this.page.waitForSelector('form', { timeout: TIMEOUTS.FORM_LOAD });
-      this.debugFileLog('/tmp/content_create.log', 'Create form loaded\n');
+      this.debugFileLog(path.join(this.runtime.tmpDir, 'content_create.log'), 'Create form loaded\n');
 
       // Check if we successfully reached the create page
       const currentUrl = this.page.url();
@@ -2137,7 +2190,7 @@ class PlaywrightManager {
 
       // Load schema for content type if available
       const schema = await this.loadSchemaForContentType(contentType);
-      this.debugFileLog('/tmp/content_create.log', `Schema loaded: ${schema ? 'yes' : 'no'}\n`);
+      this.debugFileLog(path.join(this.runtime.tmpDir, 'content_create.log'), `Schema loaded: ${schema ? 'yes' : 'no'}\n`);
 
       // Check for required fields in schema
       if (schema && schema.fields) {
@@ -2156,10 +2209,10 @@ class PlaywrightManager {
 
       // Fill in fields - only touch fields that are explicitly provided
       const updateResults = await this.updateFormFields(fields, schema);
-      this.debugFileLog('/tmp/content_create.log', `Fields filled: ${JSON.stringify(updateResults)}\n`);
+      this.debugFileLog(path.join(this.runtime.tmpDir, 'content_create.log'), `Fields filled: ${JSON.stringify(updateResults)}\n`);
 
       // Submit the form
-      this.debugFileLog('/tmp/content_create.log', 'Submitting form...\n');
+      this.debugFileLog(path.join(this.runtime.tmpDir, 'content_create.log'), 'Submitting form...\n');
 
       // Look for the Save button
       const saveButton = this.page.locator('input[type="submit"][value*="Save"], button[type="submit"]:has-text("Save")').first();
@@ -2174,7 +2227,7 @@ class PlaywrightManager {
           this.debugLog('Network idle timeout, checking for success indicators');
         }
 
-        this.debugFileLog('/tmp/content_create.log', 'Form submitted successfully\n');
+        this.debugFileLog(path.join(this.runtime.tmpDir, 'content_create.log'), 'Form submitted successfully\n');
 
         // Extract the new node ID from the redirect URL
         const redirectUrl = this.page.url();
@@ -2242,7 +2295,7 @@ class PlaywrightManager {
       }
 
     } catch (error) {
-      this.debugFileLog('/tmp/content_create.log', `Error creating content: ${error.message}\n`);
+      this.debugFileLog(path.join(this.runtime.tmpDir, 'content_create.log'), `Error creating content: ${error.message}\n`);
       return {
         success: false,
         error: error.message,

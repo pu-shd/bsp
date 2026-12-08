@@ -100,18 +100,22 @@ The repo ships a plugin, [`plugins/bsp`](plugins/bsp), whose
 ([`skills/bsp`](plugins/bsp/skills/bsp/SKILL.md)) teaches an assistant to
 run BSP safely: site instances and sign-in, the API, the bulk scripts (dry
 run, then a canary, then the rest), redirects, uploads and site schemas. The
-skill never handles passwords. A person still signs in through noVNC.
+skill never handles passwords. A person still signs in, through noVNC or,
+in native mode, a browser window.
 
 The assistant runs BSP's commands for you, so it needs a local session with
-a shell on a machine that has this repo and Docker. **ChatGPT in a browser tab
+a shell on a machine that has this repo and either Chrome or Edge
+([native mode](#native-mode-no-docker)) or Docker. **ChatGPT in a browser tab
 can't use it:** it has no way to reach BSP on your machine. Every route below
 reads the plugin straight from this repo or your clone; nothing is published.
 
 ### ChatGPT desktop app (Windows and macOS)
 
-1. Install Docker Desktop, Node 26 and Git, clone this repo **inside your home
-   folder** (for example `Documents`), and set up a site as in
-   [One instance per site](#one-instance-per-site).
+1. Install Node 26 and Git, and Google Chrome on macOS (Windows already has
+   Edge). Clone this repo **inside your home folder** (for example
+   `Documents`), run `npm ci` there as in
+   [Native mode](#native-mode-no-docker), and set up a site with
+   `BSP_RUNTIME=native`. Docker Desktop is not needed.
 2. In the clone, run:
 
    ```
@@ -1281,6 +1285,47 @@ To point an example script at one site, set `BSP_ENV_FILE`:
 ```bash
 BSP_ENV_FILE=.env.orfe node examples/sync-redirects.js --map redirect-map.csv
 ```
+
+### Native mode (no Docker)
+
+A site can run without Docker. BSP then runs as a Node process on your
+computer and drives the Chrome or Edge you already have installed. It uses
+its own throwaway browser profile, never yours, and stays hidden except
+while a person signs in.
+
+Requirements: Node 26, Git, and Google Chrome (macOS, Linux) or Microsoft
+Edge (Windows, built in). Install the dependencies once, without Playwright's
+own browsers:
+
+```
+PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 npm ci                    # bash, zsh
+$env:PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD='1'; npm ci            # PowerShell
+```
+
+Add `BSP_RUNTIME=native` to the site's env file. It needs no VNC ports:
+
+```bash
+# .env.orfe
+BASE_URL=https://orfe.princeton.edu
+DEFAULT_LOGIN_URL=https://orfe.princeton.edu/cas?destination=/admin/content
+EXTRA_HTTP_HEADERS={"x-wdsoit-bot-bypass":"true"}
+BSP_RUNTIME=native
+BSP_API_PORT=3001
+BSP_STORAGE_DIR=./storage/orfe
+# BSP_BROWSER_CHANNEL=msedge   # chrome or msedge; default msedge on Windows, chrome elsewhere
+```
+
+The commands are the same as above. Differences:
+
+- `up` starts `server.js` in the background with the Node that ran it. The
+  PID and log are `bsp.pid` and `bsp.log` in the site's storage folder.
+  `down` stops that process and its browser, and never a process it did not
+  start.
+- `login` opens a browser window on your screen. Sign in there, then run
+  `save`. The window closes and BSP carries on hidden with the session.
+- The API listens on `127.0.0.1` only.
+- Native and Docker sites share `storage/shared`, so a native site signs in
+  from a Docker site's saved sign-in, and the other way round.
 
 ### Authentication Status
 

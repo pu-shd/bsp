@@ -7,7 +7,8 @@
  *   up <site>                    Start the instance, then load its saved session or
  *                                sign in from the shared provider cookies
  *   sso <site>                   Sign in from the shared provider cookies (no prompt)
- *   login <site>                 Open an interactive login (finish in noVNC, then "save")
+ *   login <site>                 Open an interactive login (finish in noVNC or the
+ *                                browser window, then "save")
  *   save <site>                  Save the session after an interactive login
  *   status [site]                Keepalive and session state (all sites when omitted)
  *   down <site>                  Stop and remove the instance
@@ -16,10 +17,11 @@
  *
  * Each site has its own env file, .env.<site>, with BASE_URL, BSP_API_PORT,
  * BSP_NOVNC_PORT, BSP_VNC_PORT and BSP_STORAGE_DIR, and runs as its own
- * Compose project, bsp-<site>.
+ * Compose project, bsp-<site>. With BSP_RUNTIME=native the site runs as a
+ * Node process that drives the installed Chrome or Edge (BSP_BROWSER_CHANNEL,
+ * chrome or msedge); it needs no Docker and no VNC ports.
  *
- * --dry-run prints the docker-compose commands and API calls instead of
- * running them. "call" exits 1 when the API answers with HTTP 400 or above.
+ * --dry-run prints the commands and API calls instead of running them. "call" exits 1 when the API answers with HTTP 400 or above.
  */
 
 const fs = require('fs');
@@ -96,7 +98,8 @@ async function main(argv = process.argv.slice(2), { root = ROOT, log = console.l
 
     case 'login': {
       const { info, novncUrl } = await manager.login(needSite(command, args));
-      log(`Log in at ${novncUrl}, then: node scripts/bsp-site.js save ${info.site}`);
+      const where = novncUrl ? `at ${novncUrl}` : 'in the browser window that opened';
+      log(`Log in ${where}, then: node scripts/bsp-site.js save ${info.site}`);
       return 0;
     }
 
