@@ -58,8 +58,17 @@ beforeEach(async () => {
 
 afterEach(async () => {
   await new Promise((resolve) => server.close(resolve));
-  fs.rmSync(root, { recursive: true, force: true });
+  // Windows cannot remove a folder while a just-ended child still holds it
+  fs.rmSync(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
 });
+
+async function waitForExit(pid) {
+  for (let i = 0; i < 100; i += 1) {
+    try { process.kill(pid, 0); } catch { return true; }
+    await new Promise((r) => setTimeout(r, 50));
+  }
+  return false;
+}
 
 describe('loadSite with BSP_RUNTIME=native', () => {
   test('needs no VNC ports and picks the platform browser', () => {
@@ -187,6 +196,7 @@ describe('real processes', () => {
       await new Promise((r) => setTimeout(r, 50));
     }
     expect(fs.readFileSync(logFile, 'utf8')).toContain('hello from-test');
+    expect(await waitForExit(pid)).toBe(true);
   });
 
   test('stopProcess ends a running process', async () => {
@@ -195,11 +205,7 @@ describe('real processes', () => {
       logFile: path.join(root, 'idle.log')
     });
     await stopProcess(pid);
-    let gone = false;
-    for (let i = 0; i < 100 && !gone; i += 1) {
-      try { process.kill(pid, 0); await new Promise((r) => setTimeout(r, 50)); } catch { gone = true; }
-    }
-    expect(gone).toBe(true);
+    expect(await waitForExit(pid)).toBe(true);
   });
 
   test('on Windows, stopProcess ends the whole tree with taskkill and no shell', async () => {
