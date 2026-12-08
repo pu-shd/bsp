@@ -1,5 +1,5 @@
 /**
- * The BSP agent skill (skills/bsp): spec-valid frontmatter, links each
+ * The BSP agent skill (plugins/bsp/skills/bsp): spec-valid frontmatter, links each
  * assistant discovers, the Claude Code marketplace manifest, references that
  * still match the code, and the upload zip.
  */
@@ -32,7 +32,7 @@ function makeSkill({ dirName = 'demo', frontmatter, body = 'See `references/a.md
   return dir;
 }
 
-describe('skills/bsp', () => {
+describe('plugins/bsp/skills/bsp', () => {
   test('passes the Agent Skills checks', () => {
     const { name, files } = validateSkill();
     expect(name).toBe('bsp');
@@ -41,21 +41,21 @@ describe('skills/bsp', () => {
   });
 
   test('tells the agent a sandbox can make a running BSP look unreachable', () => {
-    const text = read('skills/bsp/SKILL.md');
+    const text = read('plugins/bsp/skills/bsp/SKILL.md');
     expect(text).toMatch(/exit[s]? with code 7/);
     expect(text).toMatch(/Do not restart BSP/);
   });
 
   test('frontmatter uses only portable keys, with a Codex short description', () => {
-    const { data } = parseFrontmatter(read('skills/bsp/SKILL.md'));
+    const { data } = parseFrontmatter(read('plugins/bsp/skills/bsp/SKILL.md'));
     expect(Object.keys(data).sort()).toEqual(['compatibility', 'description', 'license', 'metadata', 'name']);
     expect(data.metadata['short-description'].length).toBeLessThanOrEqual(80);
   });
 
-  test.each(['.agents/skills/bsp', '.claude/skills/bsp'])('%s links to the one copy in skills/bsp', (rel) => {
+  test.each(['.agents/skills/bsp', '.claude/skills/bsp'])('%s links to the one copy in plugins/bsp/skills/bsp', (rel) => {
     const link = path.join(ROOT, rel);
     expect(fs.lstatSync(link).isSymbolicLink()).toBe(true);
-    expect(fs.readlinkSync(link)).toBe('../../skills/bsp');
+    expect(fs.readlinkSync(link)).toBe('../../plugins/bsp/skills/bsp');
     expect(fs.realpathSync(link)).toBe(fs.realpathSync(SKILL_DIR));
   });
 
@@ -71,7 +71,7 @@ describe('skills/bsp', () => {
     const server = read('server.js');
     const routes = new Set([...server.matchAll(/app\.(get|post|put|delete)\('([^']+)'/g)]
       .map((m) => `${m[1].toUpperCase()} ${m[2]}`));
-    const rows = [...read('skills/bsp/references/api.md').matchAll(/^\| `(\/[^`?]*)[^`]*` \| ([A-Z /]+) \|/gm)];
+    const rows = [...read('plugins/bsp/skills/bsp/references/api.md').matchAll(/^\| `(\/[^`?]*)[^`]*` \| ([A-Z /]+) \|/gm)];
     expect(rows.length).toBeGreaterThan(20);
     for (const [, route, methods] of rows) {
       for (const method of methods.split('/').map((m) => m.trim())) {
@@ -81,7 +81,7 @@ describe('skills/bsp', () => {
   });
 
   test('every bulk-script option the references name is one the script accepts', () => {
-    const text = read('skills/bsp/references/bulk-jobs.md');
+    const text = read('plugins/bsp/skills/bsp/references/bulk-jobs.md');
     const sections = text.split(/^## /m).slice(1);
     let checked = 0;
     for (const section of sections) {
@@ -144,14 +144,14 @@ describe('parseFrontmatter', () => {
 describe('.claude-plugin/marketplace.json', () => {
   const manifest = JSON.parse(read('.claude-plugin/marketplace.json'));
 
-  test('lists the repo root as the bsp plugin, whose skills/ holds the skill', () => {
+  test('lists plugins/bsp as the bsp plugin, whose skills/ holds the skill', () => {
     expect(manifest.name).toMatch(/^[a-z0-9][a-z0-9.-]*$/);
     expect(manifest.owner.name).toBeTruthy();
     expect(manifest.plugins).toHaveLength(1);
     const [plugin] = manifest.plugins;
-    expect(plugin).toMatchObject({ name: 'bsp', source: './' });
+    expect(plugin).toMatchObject({ name: 'bsp', source: './plugins/bsp' });
     expect(plugin.name).not.toMatch(/^(claude-|anthropic-|anthropics-|cc-plugin-)/);
-    expect(fs.existsSync(path.join(ROOT, 'skills', 'bsp', 'SKILL.md'))).toBe(true);
+    expect(fs.existsSync(path.join(ROOT, 'plugins', 'bsp', 'skills', 'bsp', 'SKILL.md'))).toBe(true);
     // No plugin.json: the marketplace entry is the manifest, so strict mode can't conflict.
     expect(fs.existsSync(path.join(ROOT, '.claude-plugin', 'plugin.json'))).toBe(false);
   });
@@ -179,7 +179,7 @@ describe('scripts/package-skill.js', () => {
     expect(names.every((n) => n.startsWith('bsp/'))).toBe(true);
     expect(names.filter((n) => n.endsWith('SKILL.md'))).toEqual(['bsp/SKILL.md']);
     expect(names).toEqual(validateSkill().files.map((f) => `bsp/${f}`));
-    expect(entries.get('bsp/SKILL.md')().toString('utf8')).toBe(read('skills/bsp/SKILL.md'));
+    expect(entries.get('bsp/SKILL.md')().toString('utf8')).toBe(read('plugins/bsp/skills/bsp/SKILL.md'));
     expect(fs.existsSync(`${out}.tmp`)).toBe(false);
   });
 
@@ -224,7 +224,7 @@ describe('README', () => {
     expect(section.length).toBeGreaterThan(100);
     const end = section.indexOf('\n## ', 5);
     const own = end > 0 ? section.slice(0, end) : section;
-    for (const text of ['skills/bsp', '/plugin marketplace add pu-shd/bsp', '.agents/skills',
+    for (const text of ['plugins/bsp/skills/bsp', '/plugin marketplace add pu-shd/bsp', '.agents/skills',
       'gemini skills install', 'package-skill.js --check', 'ChatGPT desktop app',
       '--agent codex --scope user', 'network_access = true']) {
       expect(own).toContain(text);

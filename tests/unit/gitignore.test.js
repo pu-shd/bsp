@@ -14,7 +14,7 @@ describe('.gitignore', () => {
     expect(patterns).toContain(pattern);
   });
 
-  // .claude/skills holds the shared skill link (skills/bsp), so it is the one
+  // .claude/skills holds the shared skill link (plugins/bsp/skills/bsp), so it is the one
   // exception. "!.claude/" must come first so a global ignore of .claude/
   // doesn't hide the directory before the exception can apply.
   test('keeps only .claude/skills, even under a global .claude/ ignore', () => {

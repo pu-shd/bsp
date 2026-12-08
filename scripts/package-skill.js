@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Validate the BSP agent skill (skills/bsp) and package it as a zip for
+ * Validate the BSP agent skill (plugins/bsp/skills/bsp) and package it as a zip for
  * assistants that take skill uploads (ChatGPT, claude.ai).
  *
  * Usage: node scripts/package-skill.js --check
@@ -24,7 +24,7 @@ const path = require('path');
 const { createZip } = require('../src/zip');
 
 const ROOT = path.join(__dirname, '..');
-const SKILL_DIR = path.join(ROOT, 'skills', 'bsp');
+const SKILL_DIR = path.join(ROOT, 'plugins', 'bsp', 'skills', 'bsp');
 const DEFAULT_OUT = path.join(ROOT, 'dist', 'bsp-skill.zip');
 // Fixed timestamp so repeat runs produce identical archives.
 const FIXED_MTIME = new Date(2026, 0, 1, 0, 0, 0);

@@ -14,7 +14,7 @@ An API for the Drupal UI when the actual API is MIA.
 - **CSV Import/Export**: Mapping-driven import, filtered export, and reproducible scheduling
 - **File Uploads**: Bulk-upload a folder as Drupal media, zipping what the site refuses, with a URL report
 - **Redirects**: Create or update URL redirects (Redirect module) in bulk from a CSV, and check each old URL lands
-- **Agent Skill**: [`skills/bsp`](#-use-with-an-ai-assistant) teaches Claude Code, Codex, Gemini and other CLI agents to drive BSP safely
+- **Agent Skill**: [`plugins/bsp/skills/bsp`](#-use-with-an-ai-assistant) teaches Claude Code, Codex, Gemini and other CLI agents to drive BSP safely
 
 ## Quick Start
 
@@ -96,15 +96,15 @@ curl -X PUT -H "Content-Type: application/json" \
 ## 🤖 Use with an AI assistant
 
 The repo ships an [Agent Skill](https://agentskills.io/specification) in
-[`skills/bsp/`](skills/bsp/SKILL.md). It teaches an assistant to run BSP
+[`plugins/bsp/skills/bsp/`](plugins/bsp/skills/bsp/SKILL.md). It teaches an assistant to run BSP
 safely: site instances and sign-in, the API, the bulk scripts (dry run, then a
 canary, then the rest), redirects, uploads and site schemas. The skill never
 handles passwords. A person still signs in through noVNC.
 
 **Working inside this repo:** nothing to install. Claude Code finds the skill
 in `.claude/skills/`. Codex, Gemini CLI and other agents that read
-`.agents/skills/` find it there. Both are links to `skills/bsp`, so edit only
-`skills/bsp`.
+`.agents/skills/` find it there. Both are links to `plugins/bsp/skills/bsp`, so edit only
+`plugins/bsp/skills/bsp`.
 
 **Using it from another project:**
 
@@ -112,7 +112,7 @@ in `.claude/skills/`. Codex, Gemini CLI and other agents that read
 |-----------|-----|
 | Claude Code | `/plugin marketplace add pu-shd/bsp`, then `/plugin install bsp@pu-shd-bsp` (or `/plugin install bsp --marketplace pu-shd/bsp`) |
 | Codex | `gh skill install pu-shd/bsp bsp --agent codex --scope user` |
-| Gemini CLI | `gemini skills install https://github.com/pu-shd/bsp.git --path skills/bsp` |
+| Gemini CLI | `gemini skills install https://github.com/pu-shd/bsp.git --path plugins/bsp/skills/bsp` |
 | ChatGPT desktop app | Select **Codex** from the menu and open your BSP clone as a local folder; the skill is in `.agents/skills`. For every folder, run `gh skill install pu-shd/bsp bsp --agent codex --scope user` once |
 | Other agents | `gh skill install pu-shd/bsp bsp --agent <agent>` (`gh skill install --help` lists them) |
 
@@ -1815,7 +1815,7 @@ If you use the Python examples, also run `conda env create -f environment.yml`.
 │   ├── batch-processor.js / .py   # Pagination and aggregation examples
 │   ├── mappings/                  # Field mapping specs
 │   └── templates/                 # Starter CSV files (see its README)
-├── skills/bsp/                    # Agent Skill (linked from .claude/skills and .agents/skills)
+├── plugins/bsp/                   # Plugin: skills/bsp is the Agent Skill (linked from .claude/skills and .agents/skills)
 ├── .claude-plugin/                # Claude Code marketplace entry for the skill
 ├── scripts/
 │   ├── bsp-site                   # One BSP instance per site
