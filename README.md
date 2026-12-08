@@ -14,7 +14,7 @@ An API for the Drupal UI when the actual API is MIA.
 - **CSV Import/Export**: Mapping-driven import, filtered export, and reproducible scheduling
 - **File Uploads**: Bulk-upload a folder as Drupal media, zipping what the site refuses, with a URL report
 - **Redirects**: Create or update URL redirects (Redirect module) in bulk from a CSV, and check each old URL lands
-- **Agent Skill**: [`skills/bsp`](#-use-with-an-ai-assistant) teaches Claude, Codex, Gemini and ChatGPT to drive BSP safely
+- **Agent Skill**: [`skills/bsp`](#-use-with-an-ai-assistant) teaches Claude Code, Codex, Gemini and other CLI agents to drive BSP safely
 
 ## Quick Start
 
@@ -114,13 +114,9 @@ in `.claude/skills/`. Codex, Gemini CLI and other agents that read
 | Codex | `gh skill install pu-shd/bsp bsp --agent codex --scope user` |
 | Gemini CLI | `gemini skills install https://github.com/pu-shd/bsp.git --path skills/bsp` |
 | Other agents | `gh skill install pu-shd/bsp bsp --agent <agent>` (`gh skill install --help` lists them) |
-| ChatGPT, claude.ai | Build the zip with `node scripts/package-skill.js`, then upload `dist/bsp-skill.zip` as a skill |
 
-`gh skill` needs GitHub CLI 2.90 or later. ChatGPT reads standalone skills in
-its desktop app and in Codex. claude.ai takes the zip under Settings,
-Capabilities, Skills. The zip has one `bsp/` folder with one `SKILL.md`, as
-both uploaders require. Its files carry no permission bits, so they unpack
-readable.
+`gh skill` needs GitHub CLI 2.90 or later. Each of these reads the skill
+straight from this repo; nothing is published elsewhere.
 
 The skill describes running BSP, so the assistant needs a shell on a machine
 with this repo and a running instance. In a chat-only assistant it can explain
@@ -1810,7 +1806,7 @@ If you use the Python examples, also run `conda env create -f environment.yml`.
 ├── .claude-plugin/                # Claude Code marketplace entry for the skill
 ├── scripts/
 │   ├── bsp-site                   # One BSP instance per site
-│   └── package-skill.js           # Validate the skill; build the upload zip
+│   └── package-skill.js           # Validate the skill (--check)
 ├── schemas/                       # Content type field schemas
 │   └── sites/                     # Site-specific schemas (submodule; media uploads only)
 ├── tests/
