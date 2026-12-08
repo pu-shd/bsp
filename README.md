@@ -807,7 +807,7 @@ The report (`upload-report.csv` by default) has one row per file:
 |--------|---------|
 | `file` | Path relative to `--dir` |
 | `original_url` | From `--sources`: where the file used to live (for redirects) |
-| `status` | `uploaded`, `failed`, `skipped`, or `planned` (dry run) |
+| `status` | `uploaded`, `failed`, `skipped`, `unverified`, or `planned` (dry run) |
 | `url` | Public URL of the stored file |
 | `name` | Media name used |
 | `name_source` | Where the name came from, e.g. `first slide title`, `file name`, `override` |
@@ -817,7 +817,9 @@ The report (`upload-report.csv` by default) has one row per file:
 | `note` | Why it failed or was skipped, whether it was zipped, URL check result |
 
 The report is rewritten after every file, so an interrupted run keeps what it
-did. After an upload, the script sends a HEAD request to the URL (with
+did. `unverified` means Save was sent but the result page could not be read,
+so the media may exist. `--resume` never re-sends these; check the site, then
+fix the row by hand. After an upload, the script sends a HEAD request to the URL (with
 `EXTRA_HTTP_HEADERS`) and notes any non-2xx answer. A failed file does not stop
 the run. The script exits non-zero if any file failed.
 

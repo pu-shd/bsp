@@ -230,6 +230,14 @@ describe('upload-documents - report rows', () => {
     expect(row).toMatchObject({ status: 'failed', note: 'Upload rejected: too big', url: '' });
   });
 
+  test('records a save whose result was lost as unverified, not failed', () => {
+    const row = rowFromResult(base, {
+      success: false, possiblySaved: true, error: 'Execution context was destroyed. The media may have been saved; check the site before retrying.'
+    }, { note: '' });
+    expect(row.status).toBe('unverified');
+    expect(row.note).toMatch(/may have been saved/);
+  });
+
   test('notes fields that were not set and a missing URL', () => {
     const row = rowFromResult(base, {
       success: true, fileUrl: null, mediaId: 9, mediaUrl: 'https://k/media/9',
@@ -243,16 +251,18 @@ describe('upload-documents - report rows', () => {
     const file = path.join(tmp, 'upload-report.csv');
     writeReport(file, [
       { ...base, file: 'a, "quoted".pdf', status: 'uploaded', url: 'https://k/a.pdf', media_id: '1' },
-      { ...base, file: 'b.pdf', status: 'failed', note: 'line one\nline two' }
+      { ...base, file: 'b.pdf', status: 'failed', note: 'line one\nline two' },
+      { ...base, file: 'c.pdf', status: 'unverified', note: 'may have been saved' }
     ]);
 
     const { headers, rows } = parseCSV(fs.readFileSync(file, 'utf8'));
     expect(headers).toEqual(REPORT_COLUMNS);
-    expect(rows).toHaveLength(2);
+    expect(rows).toHaveLength(3);
     expect(fs.existsSync(`${file}.tmp`)).toBe(false);
 
     const uploaded = readUploadedRows(file);
-    expect([...uploaded.keys()]).toEqual(['a, "quoted".pdf']);
+    // Unverified rows are kept too, so --resume never re-sends a possible save
+    expect([...uploaded.keys()]).toEqual(['a, "quoted".pdf', 'c.pdf']);
     expect(readUploadedRows(path.join(tmp, 'missing.csv')).size).toBe(0);
   });
 
