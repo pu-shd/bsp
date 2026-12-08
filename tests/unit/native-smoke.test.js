@@ -29,6 +29,8 @@ describe.runIf(CHANNEL)('native browser smoke', () => {
     manager = new PlaywrightManager();
     const browser = await manager.launchBrowser();
     expect(manager.browserHeadless).toBe(true);
+    // Read over CDP, so a browser that will not close can be killed
+    expect(Number.isInteger(manager.browserPid) && manager.browserPid > 0).toBe(true);
     const context = await browser.newContext();
     const page = await context.newPage();
     await page.setContent('<title>bsp native</title><p id="ua"></p><script>ua.textContent = navigator.userAgent</script>');

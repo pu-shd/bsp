@@ -3,6 +3,7 @@ const fs = require('fs').promises;
 const fsSync = require('fs'); // For synchronous operations like appendFileSync
 const path = require('path');
 const { randomUUID } = require('crypto');
+const childProcess = require('child_process');
 const { runtimeSettings } = require('./runtime');
 const { validateContentRequest } = require('./validation');
 const {
@@ -137,6 +138,7 @@ class PlaywrightManager {
     this.page = null;
     this.runtime = runtimeSettings();
     this.browserHeadless = null; // native mode: whether the running browser is hidden
+    this.browserPid = null; // native mode: the browser's process id, to kill it if close hangs
     this.storageDir = this.runtime.storageDir;
     this.storageStatePath = path.join(this.storageDir, 'storageState.json');
     this.display = process.env.DISPLAY || ':99';
@@ -279,17 +281,61 @@ class PlaywrightManager {
         `Install ${name}, or set BSP_BROWSER_CHANNEL to ${this.runtime.channel === 'msedge' ? 'chrome' : 'msedge'}.`);
     }
     this.browserHeadless = headless;
+    this.browserPid = await this.readBrowserPid(this.browser);
     return this.browser;
+  }
+
+  /** The browser's process id, read over CDP; null when unavailable. */
+  async readBrowserPid(browser) {
+    try {
+      const session = await browser.newBrowserCDPSession();
+      const { processInfo } = await session.send('SystemInfo.getProcessInfo');
+      const main = processInfo.find((info) => info.type === 'browser');
+      try { await session.detach(); } catch { /* the pid is what matters */ }
+      return main && Number.isInteger(main.id) ? main.id : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Close a native browser. If it does not close in time, kill it by process
+   * id, so a sign-in window never stays on the user's screen.
+   */
+  async closeNativeBrowser(browser, pid) {
+    try {
+      await withTimeout(browser.close(), TIMEOUTS.SHUTDOWN, 'Browser close');
+    } catch (error) {
+      console.error(`Error closing browser: ${error.message}${pid ? `; killing process ${pid}` : ''}`);
+      if (pid) this.killBrowserProcess(pid);
+    }
+  }
+
+  /** Force-end a browser process: its whole tree on Windows, SIGKILL elsewhere. */
+  killBrowserProcess(pid, { platform = process.platform, spawn = childProcess.spawn } = {}) {
+    if (!Number.isInteger(pid) || pid <= 0) return;
+    if (platform === 'win32') {
+      const child = spawn('taskkill', ['/PID', String(pid), '/T', '/F'], { stdio: 'ignore', shell: false, windowsHide: true });
+      child.on('error', () => {});
+      child.unref();
+      return;
+    }
+    try {
+      process.kill(pid, 'SIGKILL');
+    } catch {
+      // already gone
+    }
   }
 
   /** Close the browser but keep keepalive settings and state (native window switch). */
   async closeBrowserOnly() {
-    const browser = this.browser;
+    const { browser, browserPid } = this;
     this.browser = null;
     this.context = null;
     this.page = null;
     this.browserHeadless = null;
-    if (browser) await withTimeout(browser.close(), TIMEOUTS.SHUTDOWN, 'Browser close').catch(() => {});
+    this.browserPid = null;
+    if (browser) await this.closeNativeBrowser(browser, browserPid);
   }
 
   async launchBrowser(options = {}) {
@@ -1414,7 +1460,9 @@ class PlaywrightManager {
     }
 
     try {
-      if (this.browser) {
+      if (this.browser && this.runtime.native) {
+        await this.closeNativeBrowser(this.browser, this.browserPid);
+      } else if (this.browser) {
         await withTimeout(this.browser.close(), TIMEOUTS.SHUTDOWN, 'Browser close');
         console.log('Browser closed');
       }
@@ -1423,6 +1471,7 @@ class PlaywrightManager {
     } finally {
       this.browser = null;
       this.browserHeadless = null;
+      this.browserPid = null;
     }
 
     console.log('PlaywrightManager cleanup completed');

@@ -121,3 +121,56 @@ describe('native file locations', () => {
     expect(manager.runtime.tmpDir).toBe(path.join(os.tmpdir(), 'bsp-native-test'));
   });
 });
+
+describe('a browser that will not close', () => {
+  function stuckBrowser(pid) {
+    return {
+      ...fakeBrowser(),
+      close: vi.fn(() => new Promise(() => {})),
+      newBrowserCDPSession: vi.fn(async () => ({
+        send: vi.fn(async () => ({ processInfo: [{ type: 'renderer', id: 1 }, { type: 'browser', id: pid }] })),
+        detach: vi.fn()
+      }))
+    };
+  }
+
+  test('switching to hidden kills the stuck window by its process id, so it never stays on screen', async () => {
+    vi.useFakeTimers();
+    try {
+      launch.mockImplementationOnce(async () => stuckBrowser(4321));
+      const manager = new PlaywrightManager();
+      manager.killBrowserProcess = vi.fn();
+      await manager.launchBrowser({ visible: true });
+      const switching = manager.launchBrowser();
+      await vi.advanceTimersByTimeAsync(11000);
+      await switching;
+      expect(manager.killBrowserProcess).toHaveBeenCalledWith(4321);
+      expect(manager.browserHeadless).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test('close() kills it too', async () => {
+    vi.useFakeTimers();
+    try {
+      launch.mockImplementationOnce(async () => stuckBrowser(98));
+      const manager = new PlaywrightManager();
+      manager.killBrowserProcess = vi.fn();
+      await manager.launchBrowser();
+      const closing = manager.close();
+      await vi.advanceTimersByTimeAsync(11000);
+      await closing;
+      expect(manager.killBrowserProcess).toHaveBeenCalledWith(98);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test('on Windows the kill ends the process tree with taskkill and no shell', () => {
+    const manager = new PlaywrightManager();
+    const spawn = vi.fn(() => ({ on: vi.fn(), unref: vi.fn() }));
+    manager.killBrowserProcess(4321, { platform: 'win32', spawn });
+    expect(spawn).toHaveBeenCalledWith('taskkill', ['/PID', '4321', '/T', '/F'], expect.objectContaining({ shell: false }));
+  });
+});
