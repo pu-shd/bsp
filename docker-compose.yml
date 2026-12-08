@@ -7,9 +7,11 @@ services:
       # Host ports are configurable: 3000 and 8080 collide with common dev
       # tooling, and on macOS AirPlay Receiver holds 5000/7000. Set
       # BSP_API_PORT / BSP_NOVNC_PORT / BSP_VNC_PORT in .env to move them.
-      - "${BSP_API_PORT:-3000}:3000"     # API server
-      - "${BSP_NOVNC_PORT:-8080}:8080"   # noVNC web interface
-      - "${BSP_VNC_PORT:-5900}:5900"     # VNC server (optional direct access)
+      # Loopback only: the API drives a signed-in session and VNC has no
+      # password, so nothing may be reachable from the network.
+      - "127.0.0.1:${BSP_API_PORT:-3000}:3000"     # API server
+      - "127.0.0.1:${BSP_NOVNC_PORT:-8080}:8080"   # noVNC web interface
+      - "127.0.0.1:${BSP_VNC_PORT:-5900}:5900"     # VNC server (optional direct access)
     # One instance per site: run each as its own Compose project with its
     # own env file, storage folder and ports (see scripts/bsp-site).
     volumes:
