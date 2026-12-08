@@ -2,3 +2,11 @@
 # so every tool that reads SKILL.md sees the same bytes.
 plugins/** text eol=lf
 .agents/plugins/** text eol=lf
+
+# Batch files need CRLF, including in GitHub's zip download (git archive)
+*.cmd text eol=crlf
+
+# Links for agents working inside a clone. Leave them out of the zip
+# download: Windows can't extract links without admin rights.
+.agents/skills/bsp export-ignore
+.claude/skills/bsp export-ignore
