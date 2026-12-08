@@ -46,6 +46,10 @@ const { extraHeaders } = require('./upload-documents');
 const DEFAULT_DELAY_MS = 1000;
 const DEFAULT_REPORT = 'redirect-report.csv';
 const MAX_VERIFY_HOPS = 5;
+// Network errors on a check are retried: long runs see the odd dropped
+// connection, which says nothing about the redirect
+const VERIFY_ATTEMPTS = 3;
+const VERIFY_RETRY_DELAY_MS = 1000;
 const REPORT_COLUMNS = [
   'old_url', 'source_path', 'new_url', 'status', 'redirect_id', 'previous_destination', 'verified', 'note'
 ];
@@ -264,7 +268,8 @@ function applyResult(group, result) {
  *
  * @returns {Promise<string>} '' when it lands on expected, else what happened
  */
-async function verifyRedirect(oldUrl, expected, headers = extraHeaders(), fetchImpl = fetch) {
+async function verifyRedirect(oldUrl, expected, headers = extraHeaders(), fetchImpl = fetch,
+  { attempts = VERIFY_ATTEMPTS, retryDelayMs = VERIFY_RETRY_DELAY_MS } = {}) {
   let url;
   try {
     url = new URL(oldUrl);
@@ -272,18 +277,28 @@ async function verifyRedirect(oldUrl, expected, headers = extraHeaders(), fetchI
     return `not a URL: ${oldUrl}`;
   }
   const site = url.hostname;
-  // Drupal turns a "+" in an external destination into a space ("%2B" ->
-  // "%20"). Sites serve both spellings alike, so count them as one.
+  // Drupal reads "+" in a request path as a space, so old URLs that differ
+  // only by "+" and space share one redirect, and its destination may be
+  // spelled with either ("%2B" or "%20"). Count those spellings as one.
   // decodeURI leaves "%2B" alone (reserved), so map it by hand.
   const plusAsSpace = value => destinationKey(value).replace(/%2B/gi, '+').replace(/\+/g, ' ');
   const target = plusAsSpace(expected);
 
   for (let hop = 0; hop < MAX_VERIFY_HOPS; hop++) {
     let response;
-    try {
-      response = await fetchImpl(url.href, { method: 'HEAD', headers, redirect: 'manual' });
-    } catch (error) {
-      return `check failed: ${error.message}`;
+    for (let attempt = 1; !response; attempt++) {
+      try {
+        response = await fetchImpl(url.href, { method: 'HEAD', headers, redirect: 'manual' });
+      } catch (error) {
+        if (attempt < attempts) {
+          await sleep(retryDelayMs * attempt);
+          continue;
+        }
+        const cause = error.cause
+          ? ` (${[error.cause.code, error.cause.message].filter(Boolean).join(': ')})`
+          : '';
+        return `check failed: ${error.message}${cause}`;
+      }
     }
     const location = response.headers.get('location');
     if (response.status < 300 || response.status >= 400 || !location) {

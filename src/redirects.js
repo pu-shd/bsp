@@ -32,7 +32,8 @@ const CONTROL_CHARS = /[\u0000-\u001f\u007f]/;
 
 /**
  * Turn an old URL or path into the source path the Redirect module stores:
- * percent-decoded, without the leading slash. Returns {path} or {error}.
+ * percent-decoded ("+" read as a space, as Drupal does), without the leading
+ * slash. Returns {path} or {error}.
  *
  * Only the path counts. A query string or fragment is refused, because the
  * module matches queries separately and none of the callers need them yet.
@@ -69,9 +70,12 @@ function normalizeSourcePath(input, siteHost) {
     return { error: 'source must not have a query string or fragment' };
   }
 
+  // Drupal reads a literal "+" in the request path as a space when it looks
+  // up a redirect (urldecode), so a source stored with "+" never matches a
+  // link written with "+". An encoded "%2B" still decodes to a real plus.
   let decoded;
   try {
-    decoded = decodeURIComponent(encodedPath);
+    decoded = decodeURIComponent(encodedPath.replace(/\+/g, ' '));
   } catch {
     return { error: `source has invalid percent-encoding: ${raw}` };
   }

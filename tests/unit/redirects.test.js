@@ -23,7 +23,11 @@ describe('normalizeSourcePath', () => {
     ['https://site.edu/%7Euser/a.pdf', '~user/a.pdf'],
     ['http://site.edu/~user/Orf%20467&Links.pdf', '~user/Orf 467&Links.pdf'],
     ['http://site.edu/%7Euser/%5BABC%5DModule/', '~user/[ABC]Module/'],
-    ['http://site.edu/~user/DOT+AV+Policy.pdf', '~user/DOT+AV+Policy.pdf'],
+    // Drupal reads a literal "+" in a request path as a space before
+    // matching; an encoded "%2B" is a real plus
+    ['http://site.edu/~user/DOT+AV+Policy.pdf', '~user/DOT AV Policy.pdf'],
+    ['http://site.edu/~user/Study+-+FINAL.pdf', '~user/Study - FINAL.pdf'],
+    ['http://site.edu/~user/C%2B%2B.pdf', '~user/C++.pdf'],
     ["http://site.edu/~user/TRB'14/x.pptx", "~user/TRB'14/x.pptx"],
     ['/~user/a b.pdf', '~user/a b.pdf'],
     ['~user/a.pdf', '~user/a.pdf'],
