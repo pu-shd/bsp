@@ -132,6 +132,12 @@ describe('parseFrontmatter', () => {
     expect(body).toBe('Body\n');
   });
 
+  test('reads a SKILL.md with Windows line endings', () => {
+    const { data, body } = parseFrontmatter('---\r\nname: x\r\ndescription: y\r\nmetadata:\r\n  k: v\r\n---\r\nBody\r\n');
+    expect(data).toEqual({ name: 'x', description: 'y', metadata: { k: 'v' } });
+    expect(body).toBe('Body\n');
+  });
+
   test.each([
     ['no frontmatter', '# Title\n', /must start with/],
     ['a block scalar', '---\ndescription: >\n  text\n---\n', /Block scalars/],

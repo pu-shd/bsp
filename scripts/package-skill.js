@@ -42,7 +42,9 @@ const KNOWN_KEYS = new Set(['name', 'description', 'license', 'compatibility', '
  * `key: value` pairs and one level of `metadata` string pairs. Anything else
  * is an error, so an unsupported construct can't slip through unvalidated.
  */
-function parseFrontmatter(text) {
+function parseFrontmatter(raw) {
+  // Windows checkouts may have CRLF line endings
+  const text = raw.replace(/\r\n/g, '\n');
   const match = /^---\n([\s\S]*?)\n---\n/.exec(text);
   if (!match) throw new Error('SKILL.md must start with --- frontmatter ---');
   const data = {};

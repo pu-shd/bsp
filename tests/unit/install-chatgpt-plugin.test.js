@@ -142,6 +142,12 @@ describe('plugins/bsp and .agents/plugins/marketplace.json', () => {
     expect(fs.lstatSync(path.join(skill, 'SKILL.md')).isFile()).toBe(true);
   });
 
+  test('.gitattributes keeps the plugin LF on Windows checkouts', () => {
+    const rules = fs.readFileSync(path.join(REPO, '.gitattributes'), 'utf8').split(/\r?\n/);
+    expect(rules).toContain('plugins/** text eol=lf');
+    expect(rules).toContain('.agents/plugins/** text eol=lf');
+  });
+
   test('the plugin folder holds nothing but the manifest and skills', () => {
     expect(fs.readdirSync(path.join(REPO, 'plugins', 'bsp')).sort()).toEqual(['plugin.json', 'skills']);
   });

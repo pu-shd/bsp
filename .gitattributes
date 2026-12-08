@@ -1,0 +1,4 @@
+# Keep the plugin (skill and manifests) LF on every checkout, Windows included,
+# so every tool that reads SKILL.md sees the same bytes.
+plugins/** text eol=lf
+.agents/plugins/** text eol=lf
