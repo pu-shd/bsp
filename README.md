@@ -781,16 +781,39 @@ For each file:
   zip is still over the cap, the file fails with that reason.
 - Hidden and system files (`.DS_Store`, `~$` Office lock files, ...) are skipped.
 
+Each media item is **named for its content**, falling back to the file name
+without its extension:
+
+| File | Name taken from |
+|------|-----------------|
+| `.pptx` | First slide's title placeholder, else its largest text |
+| `.docx` | Title or Heading 1 paragraph, else document properties, else first line |
+| `.pdf` | Largest text on page 1 (page 2 after a library cover sheet), else PDF metadata, else first line |
+| `.html` | `<title>`, else first `<h1>` |
+| `.txt`, `.doc` | First line (`.doc` needs macOS `textutil`) |
+
+PDF titles need poppler's `pdftotext` on the machine running the script
+(`brew install poppler`, or `apt-get install poppler-utils`). Without it,
+PDFs fall back to the file name and the report says so. Tool defaults such as
+"PowerPoint Presentation", lone words, and body text are rejected.
+
+Run the dry run first and review the `name` column. To fix names, copy the
+report, edit the `name` cells you want changed, and pass the copy with
+`--names`; blank cells keep the extracted name.
+
 The report (`upload-report.csv` by default) has one row per file:
 
 | Column | Meaning |
 |--------|---------|
 | `file` | Path relative to `--dir` |
-| `size_bytes` | Original size |
-| `uploaded_as` | File name sent, e.g. `data.sav.zip` |
+| `original_url` | From `--sources`: where the file used to live (for redirects) |
 | `status` | `uploaded`, `failed`, `skipped`, or `planned` (dry run) |
 | `url` | Public URL of the stored file |
+| `name` | Media name used |
+| `name_source` | Where the name came from, e.g. `first slide title`, `file name`, `override` |
 | `media_id` | ID of the new media entity |
+| `uploaded_as` | File name sent, e.g. `data.sav.zip` |
+| `size_bytes` | Original size |
 | `note` | Why it failed or was skipped, whether it was zipped, URL check result |
 
 The report is rewritten after every file, so an interrupted run keeps what it
@@ -806,7 +829,10 @@ the run. The script exits non-zero if any file failed.
 | `--no-recursive` | Only the folder itself |
 | `--execute` | Upload (default is a dry run) |
 | `--published` / `--unpublished` | Force the published state, on forms that have a Published checkbox |
-| `--no-name` | Let Drupal name the media (default: file name without extension). Fails on sites whose form requires a name, such as kornhauser |
+| `--name-from <x>` | `content` (default), `filename`, or `none` (let Drupal name it; fails where the form requires a name, such as kornhauser) |
+| `--names <csv>` | Name overrides: `file` and `name` columns, e.g. an edited copy of the report |
+| `--sources <csv>` | `file` and `original_url` columns, copied into the report |
+| `--exclude <path>` | Leave out a file, by relative path or base name (repeatable) |
 | `--limit <n>` | Only the first n files that need uploading |
 | `--resume` | Skip files the report lists as uploaded |
 | `--delay <ms>` | Delay between uploads (default: 1500) |
@@ -1525,6 +1551,8 @@ If you use the Python examples, also run `conda env create -f environment.yml`.
 │   ├── csv.js                     # RFC 4180 CSV parse/format
 │   ├── fieldMapping.js            # Declarative CSV column -> Drupal field mapping
 │   ├── schedule.js                # Seeded room/time-slot assignment
+│   ├── titles.js                  # Document titles from content (pptx, docx, pdf, html)
+│   ├── unzip.js                   # Minimal ZIP reader for pptx/docx parts
 │   ├── upload.js                  # Media upload rules and site schema lookup
 │   ├── zip.js                     # Dependency-free ZIP writer
 │   └── validation.js              # Request validation
