@@ -111,3 +111,62 @@ jobs:
         Expect $out 'outside your home folder'
         # That failure was expected; don't let its exit code fail the step
         $global:LASTEXITCODE = 0
+
+  windows-setup:
+    # setup-windows.cmd as a user runs it: from the zip download, with no Node
+    # 26 installed (the runner's own Node is an older version)
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v7
+
+    - name: Unpack the zip download into a home folder
+      shell: pwsh
+      run: |
+        $homeDir = Join-Path $env:RUNNER_TEMP 'home'
+        New-Item -ItemType Directory -Force $homeDir | Out-Null
+        # GitHub builds its zip download with git archive
+        git archive --format=zip --prefix=bsp-main/ -o (Join-Path $homeDir 'bsp.zip') HEAD
+        Push-Location $homeDir
+        tar.exe -xf bsp.zip
+        if ($LASTEXITCODE -ne 0) { throw 'tar could not unpack the zip download' }
+        Pop-Location
+        if (Test-Path (Join-Path $homeDir 'bsp-main/.agents/skills/bsp')) { throw 'the zip should not contain the skill links' }
+        $bytes = [IO.File]::ReadAllBytes((Join-Path $homeDir 'bsp-main/setup-windows.cmd'))
+        if (-not ($bytes -contains 13)) { throw 'setup-windows.cmd lost its CRLF line endings' }
+        "BSP_HOME=$homeDir" >> $env:GITHUB_ENV
+
+    - name: Run setup-windows.cmd (dry run, real run, rerun)
+      shell: cmd
+      run: |
+        set "USERPROFILE=%BSP_HOME%"
+        cd /d "%BSP_HOME%\bsp-main"
+        node -v
+        call setup-windows.cmd --dry-run > dry.txt || exit /b 1
+        type dry.txt
+        findstr /c:"would download https://nodejs.org/dist/v26." dry.txt || exit /b 1
+        if exist node exit /b 1
+        if exist node_modules exit /b 1
+        if exist "%USERPROFILE%\.agents" exit /b 1
+        del dry.txt
+        call setup-windows.cmd || exit /b 1
+        node\node.exe -v
+        if not exist node_modules\playwright exit /b 1
+        if exist node_modules\vitest echo dev packages were installed && exit /b 1
+        if not exist "%USERPROFILE%\.agents\plugins\marketplace.json" exit /b 1
+        call setup-windows.cmd > rerun.txt || exit /b 1
+        type rerun.txt
+        findstr /c:"Downloading Node" rerun.txt && echo the rerun downloaded Node again && exit /b 1
+        exit /b 0
+
+    - name: Run a native site with the portable Node
+      shell: cmd
+      run: |
+        cd /d "%BSP_HOME%\bsp-main"
+        (echo BASE_URL=https://example.com& echo BSP_RUNTIME=native& echo BSP_API_PORT=3998& echo BSP_STORAGE_DIR=./storage/smoke)> .env.smoke
+        call scripts\bsp-site.cmd up smoke || (type storage\smoke\bsp.log & exit /b 1)
+        call scripts\bsp-site.cmd call smoke GET /health > health.txt || exit /b 1
+        findstr /c:"\"runtime\": \"native\"" health.txt || exit /b 1
+        call scripts\bsp-site.cmd down smoke || exit /b 1
+        exit /b 0
