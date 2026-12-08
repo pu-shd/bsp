@@ -84,3 +84,5 @@ jobs:
         $out = node scripts/install-chatgpt-plugin.js 2>&1 | Out-String
         if ($LASTEXITCODE -eq 0) { throw 'install-chatgpt-plugin.js should fail for a clone outside home' }
         Expect $out 'outside your home folder'
+        # That failure was expected; don't let its exit code fail the step
+        $global:LASTEXITCODE = 0
