@@ -43,6 +43,7 @@ describe('plugins/bsp/skills/bsp', () => {
   test('tells the agent a sandbox can make a running BSP look unreachable', () => {
     const text = read('plugins/bsp/skills/bsp/SKILL.md');
     expect(text).toMatch(/exit[s]? with code 7/);
+    expect(text).toMatch(/no BSP instance answered/);
     expect(text).toMatch(/Do not restart BSP/);
   });
 
@@ -225,7 +226,8 @@ describe('README', () => {
     const end = section.indexOf('\n## ', 5);
     const own = end > 0 ? section.slice(0, end) : section;
     for (const text of ['plugins/bsp/skills/bsp', '/plugin marketplace add pu-shd/bsp', '.agents/skills',
-      'gemini skills install', 'package-skill.js --check', 'ChatGPT desktop app',
+      'gemini skills install', 'package-skill.js --check', 'ChatGPT desktop app (Windows and macOS)',
+      'node scripts/install-chatgpt-plugin.js', 'codex plugin add bsp@bsp-local',
       '--agent codex --scope user', 'network_access = true']) {
       expect(own).toContain(text);
     }
