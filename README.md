@@ -882,9 +882,11 @@ should answer the old URLs, and log in as a user who may administer redirects.
 Matching follows the module: letter case is ignored, and so is a trailing
 slash on the request. BSP stores the source percent-decoded and without
 leading or trailing slashes (a source stored with a trailing slash would never
-match), and trims the slash from an existing source when it updates one. So
-`http://site/%7Euser/a%20b.pdf`, `/~user/a b.pdf` and `/~User/A B.pdf/` are
-one redirect. Query strings are not supported.
+match), and trims the slash from an existing source when it updates one.
+Drupal also reads a literal `+` in a request path as a space, so BSP stores
+`+` as a space; an encoded `%2B` stays a plus. So
+`http://site/%7Euser/a%20b.pdf`, `/~user/a+b.pdf`, `/~user/a b.pdf` and
+`/~User/A B.pdf/` are one redirect. Query strings are not supported.
 
 ### Create or update one redirect
 
