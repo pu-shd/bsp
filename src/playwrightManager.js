@@ -2,6 +2,7 @@ const { chromium } = require('playwright');
 const fs = require('fs').promises;
 const fsSync = require('fs'); // For synchronous operations like appendFileSync
 const path = require('path');
+const { randomUUID } = require('crypto');
 const { validateContentRequest } = require('./validation');
 const {
   MAX_REQUEST_BYTES,
@@ -1164,9 +1165,16 @@ class PlaywrightManager {
    */
   async writePrivateJson(filePath, data) {
     await fs.mkdir(path.dirname(filePath), { recursive: true });
-    const tmp = `${filePath}.${process.pid}.tmp`;
-    await fs.writeFile(tmp, JSON.stringify(data, null, 2), { mode: 0o600 });
-    await fs.rename(tmp, filePath);
+    // A unique name per write: saves can overlap within one process, and
+    // instances in different containers (often the same pid) share a folder.
+    const tmp = `${filePath}.${process.pid}.${randomUUID()}.tmp`;
+    try {
+      await fs.writeFile(tmp, JSON.stringify(data, null, 2), { mode: 0o600 });
+      await fs.rename(tmp, filePath);
+    } catch (error) {
+      await fs.rm(tmp, { force: true }).catch(() => {});
+      throw error;
+    }
   }
 
   /**
