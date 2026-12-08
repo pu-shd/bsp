@@ -224,6 +224,21 @@ function readAuthSignals() {
   };
 }
 
+/**
+ * An error message that is safe to log or return. Playwright appends a "Call
+ * log" to request and navigation errors, and for requests it lists the
+ * headers, including the Cookie header with live sign-in cookies. Keep only
+ * the message before it, and redact any header or cookie that slips through.
+ */
+function safeErrorMessage(error) {
+  const text = String(error && error.message !== undefined ? error.message : error);
+  const head = text.split(/\n\s*Call log:/)[0];
+  return head
+    .replace(/^\s*-?\s*(cookie|set-cookie|authorization|proxy-authorization)\s*:.*$/gim, '[header redacted]')
+    .replace(/\b(TGC|TGT-[\w-]+|SSESS\w*|SESS\w*|ESTSAUTH\w*|MSISAuth\w*)=[^;\s"]+/g, '$1=[redacted]')
+    .trim();
+}
+
 module.exports = {
   DEFAULT_SSO_LOGIN_PATH,
   DEFAULT_KEEPALIVE_PATH,
@@ -237,6 +252,7 @@ module.exports = {
   pickSsoCookies,
   classifyPage,
   classifyProbe,
+  safeErrorMessage,
   jitteredDelay,
   readAuthSignals
 };

@@ -18,6 +18,7 @@ const cors = require('cors');
 const helmet = require('helmet');
 const morgan = require('morgan');
 const PlaywrightManager = require('./src/playwrightManager');
+const { safeErrorMessage } = require('./src/session');
 const { rateLimit } = require('express-rate-limit');
 const { validateContentRequest } = require('./src/validation');
 const { MAX_REQUEST_BYTES, validateMediaType, validateUploadFilename } = require('./src/upload');
@@ -267,7 +268,9 @@ app.post('/login/load', authLimiter, async (req, res) => {
 // noVNC; nothing is typed into a sign-in page.
 app.post('/login/sso', authLimiter, async (req, res) => {
   try {
-    const result = await playwrightManager.signInFromSharedSso();
+    const signIn = await playwrightManager.signInFromSharedSso();
+    // Sign-in errors can carry request headers (cookies); never return them
+    const result = signIn.error ? { ...signIn, error: safeErrorMessage(signIn.error) } : signIn;
     if (result.state === 'authenticated') {
       playwrightManager.startKeepalive();
       return res.json({ success: true, ...result, keepalive: playwrightManager.getKeepaliveStatus() });
@@ -282,8 +285,8 @@ app.post('/login/sso', authLimiter, async (req, res) => {
     }
     res.status(503).json({ success: false, ...result });
   } catch (error) {
-    console.error('SSO sign-in error:', error);
-    res.status(500).json({ success: false, error: error.message });
+    console.error('SSO sign-in error:', safeErrorMessage(error));
+    res.status(500).json({ success: false, error: safeErrorMessage(error) });
   }
 });
 
@@ -390,10 +393,10 @@ app.post('/session/keepalive', async (req, res) => {
       circuitBreaker: playwrightManager.getKeepaliveStatus().circuitBreaker
     });
   } catch (error) {
-    console.error('Keepalive error:', error);
+    console.error('Keepalive error:', safeErrorMessage(error));
     res.status(500).json({
       success: false,
-      error: error.message
+      error: safeErrorMessage(error)
     });
   }
 });

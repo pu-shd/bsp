@@ -33,7 +33,8 @@ const {
   classifyPage,
   classifyProbe,
   jitteredDelay,
-  readAuthSignals
+  readAuthSignals,
+  safeErrorMessage
 } = require('./session');
 
 // Debug flag - set DEBUG_LOGGING=true to enable detailed logging
@@ -412,7 +413,7 @@ class PlaywrightManager {
     // Ask the server first: the working page may be anywhere (about:blank
     // after a silent sign-in on a separate page, or mid-batch)
     if (this.context && process.env.BASE_URL) {
-      const probe = await this.probeSession().catch(error => ({ state: SESSION_STATES.UNCERTAIN, error: error.message }));
+      const probe = await this.probeSession().catch(error => ({ state: SESSION_STATES.UNCERTAIN, error: safeErrorMessage(error) }));
       if (probe.state === SESSION_STATES.AUTHENTICATED) return { authenticated: true, adminAccess: true };
       if (probe.state === SESSION_STATES.NEEDS_LOGIN) {
         return { authenticated: false, reason: `sign-in needed (${probe.step})` };
@@ -974,7 +975,7 @@ class PlaywrightManager {
       }
 
       this.keepaliveConsecutiveFailures++;
-      console.warn(`Keepalive: Session uncertain (${result.step}${result.error ? `: ${result.error}` : ''}); ` +
+      console.warn(`Keepalive: Session uncertain (${result.step}${result.error ? `: ${safeErrorMessage(result.error)}` : ''}); ` +
         `attempt ${this.keepaliveConsecutiveFailures}/${this.keepaliveMaxFailures}`);
       if (this.keepaliveConsecutiveFailures >= this.keepaliveMaxFailures) {
         // Back off instead of stopping: a keeper that gives up sits on a
@@ -985,8 +986,8 @@ class PlaywrightManager {
       return false;
     } catch (error) {
       this.keepaliveConsecutiveFailures++;
-      this.recordSessionResult({ state: SESSION_STATES.UNCERTAIN, step: 'error', error: error.message });
-      console.error(`Keepalive error (failure ${this.keepaliveConsecutiveFailures}/${this.keepaliveMaxFailures}): ${error.message}`);
+      this.recordSessionResult({ state: SESSION_STATES.UNCERTAIN, step: 'error', error: safeErrorMessage(error) });
+      console.error(`Keepalive error (failure ${this.keepaliveConsecutiveFailures}/${this.keepaliveMaxFailures}): ${safeErrorMessage(error)}`);
       if (this.keepaliveConsecutiveFailures >= this.keepaliveMaxFailures) this.keepaliveCircuitOpen = true;
       return false;
     } finally {
@@ -1001,7 +1002,7 @@ class PlaywrightManager {
       state: result.state,
       step: result.step || null,
       checkedAt: now,
-      error: result.error || null,
+      error: result.error ? safeErrorMessage(result.error) : null,
       ...(result.state === SESSION_STATES.AUTHENTICATED ? { lastAuthenticatedAt: now } : {}),
       ...(result.providerRefreshed ? { lastProviderRefreshAt: now } : {})
     };
@@ -1068,7 +1069,7 @@ class PlaywrightManager {
       return { state, step: `probe HTTP ${status}` };
     } catch (error) {
       if (isBrowserGoneError(error)) throw error;
-      return { state: SESSION_STATES.UNCERTAIN, step: 'probe failed', error: error.message };
+      return { state: SESSION_STATES.UNCERTAIN, step: 'probe failed', error: safeErrorMessage(error) };
     }
   }
 
@@ -1093,7 +1094,7 @@ class PlaywrightManager {
       } catch (error) {
         if (isBrowserGoneError(error)) throw error;
         // A slow redirect chain can outlast the first load; keep reading below
-        this.debugLog(`SSO sign-in: first load did not finish: ${error.message}`);
+        this.debugLog(`SSO sign-in: first load did not finish: ${safeErrorMessage(error)}`);
       }
 
       const deadline = Date.now() + timeoutMs;
@@ -1142,7 +1143,7 @@ class PlaywrightManager {
       }
       console.log(`Keepalive: answered the ${step} prompt`);
     } catch (error) {
-      this.debugLog(`Could not answer ${step}: ${error.message}`);
+      this.debugLog(`Could not answer ${step}: ${safeErrorMessage(error)}`);
     }
   }
 
