@@ -153,10 +153,20 @@ describe('.claude-plugin/marketplace.json', () => {
 
 describe('scripts/package-skill.js', () => {
   const quiet = () => {};
+  const ENABLED = { BSP_SKILL_ZIP: 'enabled' };
+
+  test.each([[[]], [['--dry-run']], [['--out', 'x.zip']]])('refuses to build a zip by default (%j)', (args) => {
+    const out = path.join(tmp, 'never', 'bsp-skill.zip');
+    const argv = args.map((a) => (a === 'x.zip' ? out : a));
+    expect(() => main(argv, quiet, {})).toThrow(/disabled.*--check.*BSP_SKILL_ZIP=enabled/);
+    expect(() => main(argv, quiet, { BSP_SKILL_ZIP: 'yes' })).toThrow(/disabled/);
+    expect(fs.existsSync(path.dirname(out))).toBe(false);
+    expect(fs.existsSync(path.join(ROOT, 'dist'))).toBe(false);
+  });
 
   test('writes one top-level bsp/ folder with exactly one SKILL.md and every file', () => {
     const out = path.join(tmp, 'out', 'bsp-skill.zip');
-    expect(main(['--out', out], quiet)).toBe(0);
+    expect(main(['--out', out], quiet, ENABLED)).toBe(0);
     const zip = fs.readFileSync(out);
     const entries = readZipEntries(zip);
     const names = [...entries.keys()];
@@ -180,16 +190,16 @@ describe('scripts/package-skill.js', () => {
 
   test('a rerun overwrites with identical bytes', () => {
     const out = path.join(tmp, 'bsp-skill.zip');
-    main(['--out', out], quiet);
+    main(['--out', out], quiet, ENABLED);
     const first = fs.readFileSync(out);
-    main(['--out', out], quiet);
+    main(['--out', out], quiet, ENABLED);
     expect(fs.readFileSync(out).equals(first)).toBe(true);
   });
 
   test.each([['--dry-run'], ['--check']])('%s writes nothing', (flag) => {
     const out = path.join(tmp, 'never', 'bsp-skill.zip');
     const lines = [];
-    expect(main([flag, '--out', out], (line) => lines.push(line))).toBe(0);
+    expect(main([flag, '--out', out], (line) => lines.push(line), ENABLED)).toBe(0);
     expect(fs.existsSync(path.dirname(out))).toBe(false);
     expect(lines.join('\n')).toMatch(flag === '--dry-run' ? /would add: bsp\/SKILL.md/ : /is valid/);
   });
@@ -206,9 +216,13 @@ describe('README', () => {
     const readme = read('README.md');
     const section = readme.slice(readme.indexOf('## 🤖 Use with an AI assistant'));
     expect(section.length).toBeGreaterThan(100);
+    const end = section.indexOf('\n## ', 5);
+    const own = end > 0 ? section.slice(0, end) : section;
     for (const text of ['skills/bsp', '/plugin marketplace add pu-shd/bsp', '.agents/skills',
-      'gemini skills install', 'scripts/package-skill.js', 'ChatGPT', 'claude.ai']) {
-      expect(section).toContain(text);
+      'gemini skills install', 'package-skill.js --check']) {
+      expect(own).toContain(text);
     }
+    // The upload zip is disabled, so the README must not offer it.
+    expect(own).not.toMatch(/bsp-skill\.zip|upload .*as a skill/);
   });
 });

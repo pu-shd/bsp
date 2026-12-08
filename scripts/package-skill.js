@@ -3,10 +3,15 @@
  * Validate the BSP agent skill (skills/bsp) and package it as a zip for
  * assistants that take skill uploads (ChatGPT, claude.ai).
  *
- * Usage: node scripts/package-skill.js [--out <zip>] [--dry-run] [--check]
+ * Usage: node scripts/package-skill.js --check
+ *        BSP_SKILL_ZIP=enabled node scripts/package-skill.js [--out <zip>] [--dry-run]
+ *   --check       Validate only (always available)
  *   --out <zip>   Where to write (default: dist/bsp-skill.zip)
  *   --dry-run     Validate and list the entries; write nothing
- *   --check       Validate only
+ *
+ * Building the zip is disabled for now: it exists only for uploading the
+ * skill to a hosted assistant, which the project does not do yet. Set
+ * BSP_SKILL_ZIP=enabled to build one anyway.
  *
  * The zip holds one top-level folder named after the skill, with exactly one
  * SKILL.md. Entries carry no Unix permission bits, so the files unpack with
@@ -164,11 +169,17 @@ function parseArgs(argv) {
   return options;
 }
 
-function main(argv = process.argv.slice(2), log = console.log) {
+const ZIP_SWITCH = 'BSP_SKILL_ZIP';
+
+function main(argv = process.argv.slice(2), log = console.log, env = process.env) {
   const options = parseArgs(argv);
   if (options.help) {
-    log('Usage: node scripts/package-skill.js [--out <zip>] [--dry-run] [--check]');
+    log('Usage: node scripts/package-skill.js --check');
+    log(`       ${ZIP_SWITCH}=enabled node scripts/package-skill.js [--out <zip>] [--dry-run]`);
     return 0;
+  }
+  if (!options.check && env[ZIP_SWITCH] !== 'enabled') {
+    throw new Error(`Building the skill zip is disabled. Use --check to validate, or set ${ZIP_SWITCH}=enabled`);
   }
   const entries = skillEntries();
   if (options.check) {
