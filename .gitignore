@@ -23,6 +23,8 @@ Thumbs.db
 
 # Run reports written by the example scripts
 *-report.json
+*-report.csv
+*-report.csv.tmp
 
 # Local agent settings and notes (per-developer, never published)
 .claude/

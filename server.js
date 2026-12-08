@@ -20,6 +20,7 @@ const morgan = require('morgan');
 const PlaywrightManager = require('./src/playwrightManager');
 const { rateLimit } = require('express-rate-limit');
 const { validateContentRequest } = require('./src/validation');
+const { MAX_REQUEST_BYTES, validateMediaType, validateUploadFilename } = require('./src/upload');
 
 // Debug flag for server logging
 const DEBUG_LOGGING = process.env.DEBUG_LOGGING === 'true';
@@ -745,6 +746,68 @@ app.post('/layout/:nodeId/discard', async (req, res) => {
     res.json(result);
   } catch (error) {
     console.error('Layout discard error:', error);
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
+// Upload one file as a new media entity (e.g. a document).
+// Body: the raw file bytes (Content-Type: application/octet-stream).
+// Query: filename (required), name (optional media name), published=true|false.
+const rawUpload = express.raw({ type: 'application/octet-stream', limit: MAX_REQUEST_BYTES });
+
+app.post('/media/:mediaType', (req, res, next) => {
+  rawUpload(req, res, error => {
+    if (!error) return next();
+    const status = error.type === 'entity.too.large' ? 413 : 400;
+    res.status(status).json({
+      success: false,
+      error: status === 413
+        ? `File is larger than the ${MAX_REQUEST_BYTES}-byte request limit`
+        : `Could not read the upload body: ${error.message}`
+    });
+  });
+}, async (req, res) => {
+  try {
+    const { mediaType } = req.params;
+    const { filename, name, published } = req.query;
+
+    // Repeated query keys arrive as arrays; accept only single string values
+    const repeated = ['filename', 'name', 'published']
+      .find(key => req.query[key] !== undefined && typeof req.query[key] !== 'string');
+    if (repeated) {
+      return res.status(400).json({ success: false, error: `${repeated} must be given once, as a single value` });
+    }
+
+    const invalid = validateMediaType(mediaType)
+      || validateUploadFilename(filename)
+      || (name !== undefined && (typeof name !== 'string' || name.length > 255)
+        ? 'name must be a string of at most 255 characters' : null)
+      || (published !== undefined && published !== 'true' && published !== 'false'
+        ? 'published must be true or false' : null);
+    if (invalid) {
+      return res.status(400).json({ success: false, error: invalid });
+    }
+
+    const fileBytes = Buffer.isBuffer(req.body) ? req.body : null;
+    if (!fileBytes || fileBytes.length === 0) {
+      return res.status(400).json({
+        success: false,
+        error: 'Send the file as the request body with Content-Type: application/octet-stream'
+      });
+    }
+
+    if (!requireSession(res)) return;
+
+    const result = await playwrightManager.uploadMedia(mediaType, {
+      filename,
+      buffer: fileBytes,
+      name,
+      published: published === undefined ? undefined : published === 'true'
+    });
+
+    res.status(result.success ? 201 : 422).json(result);
+  } catch (error) {
+    console.error('Media upload error:', error);
     res.status(500).json({ success: false, error: error.message });
   }
 });

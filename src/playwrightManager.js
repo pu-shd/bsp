@@ -3,6 +3,13 @@ const fs = require('fs').promises;
 const fsSync = require('fs'); // For synchronous operations like appendFileSync
 const path = require('path');
 const { validateContentRequest } = require('./validation');
+const {
+  MAX_REQUEST_BYTES,
+  loadSiteSchema,
+  mimeTypeFor,
+  validateMediaType,
+  validateUploadFilename
+} = require('./upload');
 
 // Debug flag - set DEBUG_LOGGING=true to enable detailed logging
 const DEBUG_LOGGING = process.env.DEBUG_LOGGING === 'true';
@@ -13,8 +20,60 @@ const TIMEOUTS = {
   FORM_LOAD: 10000,         // Form element load timeout
   DOM_CONTENT_LOADED: 5000, // DOM content loaded timeout
   NETWORK_IDLE: 30000,      // Network idle timeout
-  SHUTDOWN: 10000           // Per-resource limit when tearing the browser down
+  SHUTDOWN: 10000,          // Per-resource limit when tearing the browser down
+  UPLOAD: 180000,           // Managed-file AJAX upload of one file
+  UPLOAD_BUTTON_GRACE: 3000 // Wait for auto-upload before clicking "Upload" ourselves
 };
+
+// Runs in the page: reports whether a managed-file upload finished or failed.
+// Returns null while the upload is still in flight.
+function readManagedFileState() {
+  const clean = el => el.textContent.trim().replace(/\s+/g, ' ');
+  const errors = Array.from(document.querySelectorAll(
+    '.messages--error, .file-upload-js-error, .form-item--error-message, [role="alert"]'
+  )).map(clean).filter(Boolean);
+  if (errors.length > 0) {
+    return { ok: false, error: Array.from(new Set(errors)).join(' ') };
+  }
+
+  const fids = Array.from(document.querySelectorAll('input[name$="[fids]"]'))
+    .find(input => input.value && input.value.trim());
+  if (!fids) return null;
+
+  const wrapper = fids.closest('.js-form-managed-file, .form-managed-file')
+    || fids.closest('.form-item, fieldset, .js-form-wrapper')
+    || document;
+  const link = wrapper.querySelector('a[href]');
+  return { ok: true, fid: fids.value.trim(), href: link ? link.href : null };
+}
+
+// Runs in the page after Save: collects messages and any link to the new media.
+function readMediaSaveOutcome() {
+  const clean = el => el.textContent.trim().replace(/\s+/g, ' ');
+  const errors = Array.from(document.querySelectorAll(
+    '.messages--error, .form-item--error-message, [role="alert"]'
+  )).map(clean).filter(Boolean);
+  const statusEls = Array.from(document.querySelectorAll('.messages--status, [role="status"]'));
+  const mediaLink = statusEls
+    .flatMap(el => Array.from(el.querySelectorAll('a[href]')))
+    .map(a => a.href)
+    .find(href => /\/media\/\d+/.test(href));
+  return {
+    errors: Array.from(new Set(errors)),
+    status: Array.from(new Set(statusEls.map(clean).filter(Boolean))).join(' '),
+    mediaLink: mediaLink || null
+  };
+}
+
+// Runs in the page: first link to a stored file inside a managed-file widget.
+function readManagedFileLink() {
+  const link = document.querySelector(
+    '.js-form-managed-file a[href], .form-managed-file a[href], .file a[href], a[href*="/files/"]'
+  );
+  return link ? link.href : null;
+}
+
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 // Bound a shutdown step so a wedged browser process cannot hang close()
 // forever. Callers drop the resource reference either way, and the surviving
@@ -1906,6 +1965,194 @@ class PlaywrightManager {
       console.error('Error detecting content type:', error);
       return 'unknown';
     }
+  }
+
+  /**
+   * Upload one file as a new media entity through the media add form.
+   *
+   * Reads the site schema (schemas/sites/<host>/<mediaType>.json) for the file
+   * input and field selectors when present; otherwise falls back to the first
+   * file input on the form and Drupal core field names.
+   *
+   * @param {string} mediaType - Media type machine name, e.g. "document"
+   * @param {Object} file
+   * @param {string} file.filename - File name Drupal should store
+   * @param {Buffer} file.buffer - File contents
+   * @param {string} [file.name] - Media name; Drupal derives one when omitted
+   * @param {boolean} [file.published] - Force the published state
+   * @returns {Promise<Object>} { success, mediaId, fileUrl, ... } or { success: false, error }
+   */
+  async uploadMedia(mediaType, { filename, buffer, name, published } = {}) {
+    try {
+      if (!this.page) {
+        throw new Error('No active page for media upload');
+      }
+
+      const baseUrl = process.env.BASE_URL;
+      if (!baseUrl) {
+        throw new Error('BASE_URL environment variable is required for media upload');
+      }
+
+      const invalid = validateMediaType(mediaType) || validateUploadFilename(filename);
+      if (invalid) {
+        throw new Error(invalid);
+      }
+      if (!Buffer.isBuffer(buffer) || Array.isArray(buffer) || buffer.byteLength === 0) {
+        throw new Error('File content must be a non-empty buffer');
+      }
+      if (buffer.byteLength > MAX_REQUEST_BYTES) {
+        throw new Error(`File must be at most ${MAX_REQUEST_BYTES} bytes`);
+      }
+
+      const schema = loadSiteSchema(baseUrl, mediaType);
+      const schemaFields = (schema && schema.fields) || {};
+      const fileField = Object.values(schemaFields).find(field => field && field.type === 'file');
+      const fileSelector = (fileField && fileField.selector) || 'form input[type="file"]';
+      const addPath = (schema && schema.addPath) || `media/add/${mediaType}`;
+
+      const addUrl = this.buildUrl(baseUrl, addPath);
+      await this.page.goto(addUrl, { waitUntil: 'domcontentloaded', timeout: TIMEOUTS.NAVIGATION });
+
+      // Compare paths only: a login redirect carries the form path in its
+      // query string (/cas?destination=/media/add/document).
+      const onAddForm = url => {
+        try {
+          return new URL(String(url)).pathname.includes('/media/add/');
+        } catch {
+          return false;
+        }
+      };
+
+      const landedUrl = this.page.url();
+      if (!new URL(landedUrl).pathname.includes(`/media/add/${mediaType}`)) {
+        throw new Error(
+          `Could not open the ${mediaType} media form (landed on ${landedUrl}). ` +
+          `Check that the session is logged in and may add ${mediaType} media.`
+        );
+      }
+
+      try {
+        await this.page.waitForSelector(fileSelector, { state: 'attached', timeout: TIMEOUTS.FORM_LOAD });
+      } catch {
+        throw new Error(`File input not found on the ${mediaType} form (selector: ${fileSelector})`);
+      }
+
+      await this.page.locator(fileSelector).first().setInputFiles({
+        name: filename,
+        mimeType: mimeTypeFor(filename),
+        buffer
+      });
+
+      const upload = await this.waitForManagedFileUpload();
+      if (!upload.ok) {
+        throw new Error(`Upload rejected: ${upload.error}`);
+      }
+
+      // Name and published state, through the same field updater nodes use
+      const updates = {};
+      if (typeof name === 'string' && name.trim()) updates.name = name.trim();
+      if (typeof published === 'boolean') updates.status = published;
+      const fieldResults = Object.keys(updates).length > 0
+        ? await this.updateFormFields(updates, schema)
+        : { updated: [], skipped: [] };
+
+      // Prefer the media form's own Save: a search block elsewhere on the page
+      // can also carry data-drupal-selector="edit-submit".
+      const saveSelector = [
+        `form[id^="media-${mediaType.replace(/_/g, '-')}-add-form"] [data-drupal-selector="edit-submit"]`,
+        '[data-drupal-selector="edit-submit"], input[type="submit"][value="Save"], button[type="submit"]:has-text("Save")'
+      ];
+      let saveButton = this.page.locator(saveSelector[0]).first();
+      if (await saveButton.count() === 0) {
+        saveButton = this.page.locator(saveSelector[1]).first();
+      }
+      if (await saveButton.count() === 0) {
+        throw new Error(`Could not find the Save button on the ${mediaType} form`);
+      }
+      // Mark the current document, then wait for a new one: Drupal answers a
+      // save with a redirect, or re-renders the form when validation fails.
+      await this.page.evaluate(() => { window.__bspBeforeSave = true; });
+      await saveButton.click();
+
+      try {
+        await this.page.waitForFunction(
+          () => !window.__bspBeforeSave && document.readyState !== 'loading',
+          null,
+          { timeout: TIMEOUTS.NETWORK_IDLE }
+        );
+      } catch {
+        this.debugLog('No new page after Save; checking for errors');
+      }
+
+      const redirectUrl = this.page.url();
+      const outcome = await this.page.evaluate(readMediaSaveOutcome);
+
+      if (onAddForm(redirectUrl)) {
+        const detail = outcome.errors.length > 0 ? outcome.errors.join(' ') : 'the form did not save';
+        throw new Error(`Save failed: ${detail}`);
+      }
+
+      const idSource = [redirectUrl, outcome.mediaLink].find(url => url && /\/media\/\d+/.test(url));
+      const mediaId = idSource ? parseInt(idSource.match(/\/media\/(\d+)/)[1], 10) : null;
+
+      let fileUrl = upload.href ? new URL(upload.href, addUrl).href : null;
+      if (!fileUrl && mediaId) {
+        // The widget showed no link; read it from the saved media's edit form
+        await this.page.goto(this.buildUrl(baseUrl, `media/${mediaId}/edit`), {
+          waitUntil: 'domcontentloaded', timeout: TIMEOUTS.NAVIGATION
+        });
+        const href = await this.page.evaluate(readManagedFileLink);
+        fileUrl = href ? new URL(href, baseUrl).href : null;
+      }
+
+      return {
+        success: true,
+        mediaType,
+        mediaId,
+        fid: upload.fid,
+        filename,
+        fileUrl,
+        mediaUrl: mediaId ? this.buildUrl(baseUrl, `media/${mediaId}`) : null,
+        message: outcome.status || 'Media saved',
+        filledFields: fieldResults.updated,
+        skippedFields: fieldResults.skipped,
+        redirectUrl,
+        schema: schema ? `sites/${new URL(baseUrl).hostname}/${mediaType}.json` : null
+      };
+    } catch (error) {
+      return { success: false, mediaType, filename, error: error.message };
+    }
+  }
+
+  /**
+   * Wait for a managed-file widget to finish its AJAX upload.
+   *
+   * Drupal uploads on change. If the widget still has no file after a short
+   * grace period, click its "Upload" button in case auto-upload is off.
+   *
+   * @returns {Promise<{ok: boolean, fid?: string, href?: string|null, error?: string}>}
+   */
+  async waitForManagedFileUpload(timeoutMs = TIMEOUTS.UPLOAD, pollMs = 250) {
+    const started = Date.now();
+    let clickedUpload = false;
+
+    while (Date.now() - started < timeoutMs) {
+      const state = await this.page.evaluate(readManagedFileState);
+      if (state) return state;
+
+      if (!clickedUpload && Date.now() - started >= TIMEOUTS.UPLOAD_BUTTON_GRACE) {
+        clickedUpload = true;
+        const uploadButton = this.page.locator('[name$="_upload_button"]').first();
+        if (await uploadButton.count() > 0 && await uploadButton.isVisible().catch(() => false)) {
+          this.debugLog('Auto-upload did not start; clicking the Upload button');
+          await uploadButton.click();
+        }
+      }
+
+      await sleep(pollMs);
+    }
+
+    return { ok: false, error: `no upload result after ${Math.round(timeoutMs / 1000)}s` };
   }
 
   async loadSchemaForContentType(contentType) {

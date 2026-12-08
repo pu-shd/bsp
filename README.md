@@ -12,6 +12,7 @@ An API for the Drupal UI when the actual API is MIA.
 - **CRUD Operations**: Create, Read, Update, Delete content via UI automation
 - **Layout Builder**: Read and bulk-edit placed blocks, staged then published in one commit
 - **CSV Import/Export**: Mapping-driven import, filtered export, and reproducible scheduling
+- **File Uploads**: Bulk-upload a folder as Drupal media, zipping what the site refuses, with a URL report
 
 ## Quick Start
 
@@ -112,6 +113,8 @@ curl -X PUT -H "Content-Type: application/json" \
 | **Content Modification** ||||
 | `/content` | POST | Create new content | Yes |
 | `/content/:nodeId` | PUT | Update content by node ID | Yes |
+| **Media** ||||
+| `/media/:mediaType` | POST | Upload one file as new media (raw body) | Yes |
 | **Layout Builder** ||||
 | `/layout/:nodeId/blocks` | GET | List blocks placed in a node's layout | Yes |
 | `/layout/:nodeId/block/:delta/:region/:uuid` | GET | Read a block's configuration | Yes |
@@ -201,7 +204,8 @@ Schemas define the fields, selectors, types, and requirements for each content t
 4. The API will automatically load and use the schema for validation
 
 Put the file directly in `schemas/`. Files under `schemas/sites/<hostname>/`
-are not read by the loader yet (see [Schema System](#schema-system)).
+are not read by the node loader yet; only media uploads use them (see
+[Schema System](#schema-system)).
 
 **Supported Field Types:**
 - `text` - Single-line text input
@@ -720,6 +724,145 @@ node examples/update-layout-blocks.js --node 1 \
 | `--report <path>` | Write a JSON report of the run |
 
 A `--field` with no `--value` inspects that field instead of changing it.
+
+---
+
+## 📤 File Uploads (Media)
+
+BSP can upload files (docx, pdf, ...) through Drupal's media add form
+(`/media/add/<type>`) and report where each one landed.
+
+### Site schema
+
+Upload rules come from the site schema
+`schemas/sites/<BASE_URL host>/<mediaType>.json`. Example:
+`kornhauser.princeton.edu/document.json`. It gives the file input selector,
+the site's size cap and allowed extensions, and whether to zip files that
+break them:
+
+```json
+{
+  "contentType": "document",
+  "entityType": "media",
+  "site": "kornhauser.princeton.edu",
+  "addPath": "media/add/document",
+  "upload": { "maxBytes": 31457280, "allowedExtensions": ["pdf", "docx", "zip"], "zipFallback": true },
+  "fields": {
+    "name": { "selector": "[name=\"name[0][value]\"]", "type": "text", "required": true },
+    "file": { "selector": "input[type=\"file\"][name=\"files[field_document_0]\"]", "type": "file", "required": true }
+  }
+}
+```
+
+Without a site schema, the API uses the first file input on the form and
+Drupal core field names. The bulk script needs the schema for its rules.
+
+### Bulk upload a folder
+
+`examples/upload-documents.js` uploads every file in a folder, subfolders
+included. It is a **dry run by default**: it plans each file, zips what needs
+zipping (so the sizes are real), and writes the report, but uploads nothing.
+
+```bash
+# 1. See what would happen to each file
+node examples/upload-documents.js --dir ~/Documents/to-upload
+
+# 2. Canary one file
+node examples/upload-documents.js --dir ~/Documents/to-upload --execute --limit 1
+
+# 3. Upload the rest, skipping what the report already lists as uploaded
+node examples/upload-documents.js --dir ~/Documents/to-upload --execute --resume
+```
+
+For each file:
+
+- An allowed type at or under the size cap is uploaded as-is.
+- Any other file is zipped to `<name>.zip` when `zipFallback` is on. If the
+  zip is still over the cap, the file fails with that reason.
+- Hidden and system files (`.DS_Store`, `~$` Office lock files, ...) are skipped.
+
+Each media item is **named for its content**, falling back to the file name
+without its extension:
+
+| File | Name taken from |
+|------|-----------------|
+| `.pptx` | First slide's title placeholder, else its largest text |
+| `.docx` | Title or Heading 1 paragraph, else document properties, else first line |
+| `.pdf` | Largest text on page 1 (page 2 after a library cover sheet), else PDF metadata, else first line |
+| `.html` | `<title>`, else first `<h1>` |
+| `.txt`, `.doc` | First line (`.doc` needs macOS `textutil`) |
+
+PDF titles need poppler's `pdftotext` on the machine running the script
+(`brew install poppler`, or `apt-get install poppler-utils`). Without it,
+PDFs fall back to the file name and the report says so. Tool defaults such as
+"PowerPoint Presentation", lone words, and body text are rejected.
+
+Run the dry run first and review the `name` column. To fix names, copy the
+report, edit the `name` cells you want changed, and pass the copy with
+`--names`; blank cells keep the extracted name.
+
+The report (`upload-report.csv` by default) has one row per file:
+
+| Column | Meaning |
+|--------|---------|
+| `file` | Path relative to `--dir` |
+| `original_url` | From `--sources`: where the file used to live (for redirects) |
+| `status` | `uploaded`, `failed`, `skipped`, or `planned` (dry run) |
+| `url` | Public URL of the stored file |
+| `name` | Media name used |
+| `name_source` | Where the name came from, e.g. `first slide title`, `file name`, `override` |
+| `media_id` | ID of the new media entity |
+| `uploaded_as` | File name sent, e.g. `data.sav.zip` |
+| `size_bytes` | Original size |
+| `note` | Why it failed or was skipped, whether it was zipped, URL check result |
+
+The report is rewritten after every file, so an interrupted run keeps what it
+did. After an upload, the script sends a HEAD request to the URL (with
+`EXTRA_HTTP_HEADERS`) and notes any non-2xx answer. A failed file does not stop
+the run. The script exits non-zero if any file failed.
+
+| Option | Description |
+|--------|-------------|
+| `--dir <path>` | Folder to upload (required) |
+| `--type <name>` | Media type (default: `document`) |
+| `--schema <path>` | Schema with the upload rules (default: the site schema) |
+| `--no-recursive` | Only the folder itself |
+| `--execute` | Upload (default is a dry run) |
+| `--published` / `--unpublished` | Force the published state, on forms that have a Published checkbox |
+| `--name-from <x>` | `content` (default), `filename`, or `none` (let Drupal name it; fails where the form requires a name, such as kornhauser) |
+| `--names <csv>` | Name overrides: `file` and `name` columns, e.g. an edited copy of the report |
+| `--sources <csv>` | `file` and `original_url` columns, copied into the report |
+| `--exclude <path>` | Leave out a file, by relative path or base name (repeatable) |
+| `--limit <n>` | Only the first n files that need uploading |
+| `--resume` | Skip files the report lists as uploaded |
+| `--delay <ms>` | Delay between uploads (default: 1500) |
+| `--report <path>` | CSV report path (default: `upload-report.csv`) |
+| `--no-verify` | Skip the HEAD check on each URL |
+| `--api <url>` | API base URL |
+
+### Upload one file
+
+```bash
+curl -X POST -H "Content-Type: application/octet-stream" \
+  --data-binary @report.pdf \
+  "http://localhost:3000/media/document?filename=report.pdf&name=Annual%20Report&published=false"
+```
+
+`filename` is required and must be a bare file name. `name` and `published`
+are optional. The body limit is 50 MB, the most Playwright can attach in one
+call; the site's own cap is usually lower.
+
+```json
+{
+  "success": true,
+  "mediaId": 42,
+  "fileUrl": "https://kornhauser.princeton.edu/sites/g/files/.../files/2026-12/report.pdf",
+  "mediaUrl": "https://kornhauser.princeton.edu/media/42",
+  "skippedFields": []
+}
+```
+
+A file the site rejects returns HTTP 422 with Drupal's message in `error`.
 
 ---
 
@@ -1289,8 +1432,9 @@ Schemas are automatically loaded based on content type machine name, from
 
 **Site-specific schemas (`schemas/sites`).** This is a git submodule
 (`pu-orfe/bsp-site-schemas`) laid out as `<hostname>/<contentType>.json`.
-The loader does not read it today, so the generic schemas above are what
-runs against every site. Reconcile the two before adding a site-first
+The node loader does not read it today, so the generic schemas above are what
+runs against every site for nodes. Media uploads are the exception: they read
+`schemas/sites/<host>/<mediaType>.json` (see [File Uploads](#-file-uploads-media)). Reconcile the two before adding a site-first
 lookup, or it will change live behaviour. In `ps_events`, for example, the
 site schemas type `event_audience` as a plain `select` (generic:
 `hidden_select`) and the start/end times as `text` (generic: `time`).
@@ -1407,12 +1551,17 @@ If you use the Python examples, also run `conda env create -f environment.yml`.
 │   ├── csv.js                     # RFC 4180 CSV parse/format
 │   ├── fieldMapping.js            # Declarative CSV column -> Drupal field mapping
 │   ├── schedule.js                # Seeded room/time-slot assignment
+│   ├── titles.js                  # Document titles from content (pptx, docx, pdf, html)
+│   ├── unzip.js                   # Minimal ZIP reader for pptx/docx parts
+│   ├── upload.js                  # Media upload rules and site schema lookup
+│   ├── zip.js                     # Dependency-free ZIP writer
 │   └── validation.js              # Request validation
 ├── examples/
 │   ├── import-csv.js              # CSV -> nodes, driven by a field mapping
 │   ├── export-csv.js              # Site content -> CSV
 │   ├── schedule-events.js         # Fill blank room/time columns
 │   ├── unpublish-events.js        # Bulk unpublish by type and status
+│   ├── upload-documents.js        # Bulk file upload as media, with URL report
 │   ├── update-layout-blocks.js    # Bulk Layout Builder block edits
 │   ├── create-content.js          # Single-node creation workflow
 │   ├── update-content.js          # Single-node update workflow
@@ -1421,7 +1570,7 @@ If you use the Python examples, also run `conda env create -f environment.yml`.
 │   ├── mappings/                  # Field mapping specs
 │   └── templates/                 # Starter CSV files (see its README)
 ├── schemas/                       # Content type field schemas
-│   └── sites/                     # Site-specific schemas (submodule, not yet loaded)
+│   └── sites/                     # Site-specific schemas (submodule; media uploads only)
 ├── tests/
 │   ├── integration/               # API integration tests
 │   ├── unit/                      # Unit tests
@@ -1458,8 +1607,9 @@ docker-compose up --build
 2. Define field selectors and types
 3. Schema is automatically loaded for read/update operations
 
-Generic schemas go in `schemas/`. A file in `schemas/sites` is not loaded
-yet, so do not add one there expecting BSP to use it.
+Generic schemas go in `schemas/`. A node schema in `schemas/sites` is
+not loaded yet, so do not add one there expecting BSP to use it. Media upload
+schemas are the exception; see [File Uploads](#-file-uploads-media).
 
 ---
 
