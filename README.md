@@ -1031,28 +1031,52 @@ curl -X POST http://localhost:3000/login/load
 
 **Automatic Keepalive (Internal):**
 
-The system includes an internal keepalive mechanism that automatically refreshes your session to prevent expiration. This is especially important for CAS/Shibboleth authentication where session cookies are session-based.
+The keepalive starts when a session is loaded and keeps both the site's
+Drupal session and the identity provider's login (CAS or Entra) alive.
 
-**Features:**
-- **Enabled by default** - Runs automatically when session is loaded
-- **Immediate first refresh** - Performs initial refresh immediately on start
-- **Configurable interval**: 5-1440 minutes (5 minutes to 24 hours), default 60 minutes
-- **Retry logic**: Automatically retries navigation failures up to 3 times with 2-second delays
-- **Circuit breaker**: Disables keepalive after 3 consecutive failures to prevent resource waste
-- **Auto-recovery**: Resets failure counter on successful refresh
-- **Input validation**: Interval automatically constrained to valid range (5-1440 minutes)
+Each pass, every 20 minutes by default (with +-20% jitter):
+
+1. **Check the session with a request, not a page load.** BSP requests
+   `KEEPALIVE_PATH` (default `/admin/content`) using the browser's cookies,
+   without following redirects. The working page is never reloaded or
+   navigated, so a running batch is not disturbed.
+   - HTTP 200 means logged in.
+   - A redirect to the sign-in path or the provider, or a 401/403, means logged out.
+   - Anything else (network error, 5xx) is **uncertain**.
+2. **Sign in again silently when logged out.** On a separate page, BSP opens
+   `SSO_LOGIN_PATH` (default `/cas`) and follows it through the provider and
+   back. While the provider's login is good this needs no prompt. BSP clicks
+   only a positively identified "Stay signed in?" or Duo "trust this browser"
+   prompt.
+3. **Refresh the provider login.** Every `SSO_REFRESH_MINUTES` (default 60),
+   step 2 runs even when the site session is fine, so the provider login
+   doesn't idle out.
+4. **Save after every confirmed pass.** Sites and providers rotate their
+   cookies. `storageState.json` is written atomically and readable only by
+   its owner. The provider cookies alone are also written to the shared
+   folder (see [One instance per site](#one-instance-per-site)).
+
+**When a person is needed.** BSP never types a password or answers MFA. If
+the provider shows a sign-in, MFA, account-picker or error page, BSP leaves
+that page at `about:blank` (so a half-started sign-in can't send an MFA push)
+and reports `needs-login`. It keeps checking. If another site instance saves
+a newer shared sign-in, the next pass picks it up and signs in.
+
+**Uncertain is not logged out.** BSP keeps the saved session and checks
+again. After `KEEPALIVE_MAX_FAILURES` uncertain checks in a row, it backs off
+to twice the interval but never stops. The first good check resets it.
+
+**If the browser dies,** the next pass relaunches it from the saved session.
 
 **Configuration:**
 ```bash
-KEEPALIVE_ENABLED=true          # Enable/disable (default: true)
-KEEPALIVE_INTERVAL_MINUTES=60   # Interval in minutes (default: 60, range: 5-1440)
-KEEPALIVE_MAX_FAILURES=3        # Circuit breaker threshold (default: 3)
+KEEPALIVE_ENABLED=true            # Enable/disable (default: true)
+KEEPALIVE_INTERVAL_MINUTES=20     # Interval in minutes (default: 20, range: 5-1440)
+KEEPALIVE_MAX_FAILURES=3          # Uncertain checks before backing off (default: 3)
+KEEPALIVE_PATH=/admin/content     # Page that needs a login
+SSO_LOGIN_PATH=/cas               # Site path that starts sign-in
+SSO_REFRESH_MINUTES=60            # Provider round trip (0 = only when needed)
 ```
-
-**Important Notes:**
-- Minimum interval: 5 minutes (prevents server overload)
-- Maximum interval: 1440 minutes/24 hours (prevents sessions from never refreshing)
-- Invalid intervals are automatically constrained and logged as warnings
 
 **Check keepalive status:**
 ```bash
@@ -1065,7 +1089,15 @@ curl http://localhost:3000/session/keepalive/status
   "success": true,
   "enabled": true,
   "running": true,
-  "intervalMinutes": 60,
+  "intervalMinutes": 20,
+  "session": {
+    "state": "authenticated",
+    "step": "probe HTTP 200",
+    "checkedAt": "2026-12-08T14:00:00.000Z",
+    "lastAuthenticatedAt": "2026-12-08T14:00:00.000Z",
+    "lastProviderRefreshAt": "2026-12-08T13:20:00.000Z",
+    "error": null
+  },
   "circuitBreaker": {
     "open": false,
     "consecutiveFailures": 0,
@@ -1099,6 +1131,11 @@ curl -X POST http://localhost:3000/session/keepalive
 }
 ```
 
+**Not confirmed:** 409 when a person has to sign in (the provider showed a
+sign-in, MFA or account-picker page), or 503 when the check was uncertain
+(site unreachable or an unexpected answer; the saved session is kept). Both
+include `session` with the state and step.
+
 **Rate Limit Response (429 Too Many Requests):**
 ```json
 {
@@ -1110,6 +1147,54 @@ curl -X POST http://localhost:3000/session/keepalive
     "lastRefreshTime": "2025-11-10T03:15:30.123Z"
   }
 }
+```
+
+### One instance per site
+
+Run one BSP instance per Drupal site: separate containers, ports and saved
+sessions, all sharing one sign-in. Each site gets its own env file,
+`.env.<site>`, ignored by git:
+
+```bash
+# .env.orfe
+BASE_URL=https://orfe.princeton.edu
+DEFAULT_LOGIN_URL=https://orfe.princeton.edu/cas?destination=/admin/content
+EXTRA_HTTP_HEADERS={"x-wdsoit-bot-bypass":"true"}
+BSP_API_PORT=3001
+BSP_NOVNC_PORT=8081
+BSP_VNC_PORT=5901
+BSP_STORAGE_DIR=./storage/orfe
+BSP_TMP_DIR=./tmp/orfe
+```
+
+```bash
+scripts/bsp-site up orfe          # start; load the saved session or sign in from shared cookies
+scripts/bsp-site login orfe       # first time only: log in via noVNC ...
+scripts/bsp-site save orfe        # ... then save
+scripts/bsp-site up kornhauser    # signs in from orfe's shared CAS login, no prompt
+scripts/bsp-site status           # session state of every site
+scripts/bsp-site down kornhauser
+```
+
+Each instance runs as its own Compose project (`bsp-<site>`). When an
+instance saves its session, it copies the identity provider's cookies (and
+nothing else) to `./storage/shared/sso-cookies.json`. Those are the CAS
+ticket-granting cookie, Entra's stay-signed-in cookies and Duo's
+trusted-browser cookies. `POST /login/sso` (`scripts/bsp-site sso <site>`)
+signs an instance in from that file without a prompt. It returns 409 when a
+person has to log in first. The shared file gets into every site, so keep
+`storage/` private. It is ignored by git.
+
+`SSO_COOKIE_DOMAINS` decides which cookies count as the provider's. Entries
+must match a cookie's domain exactly, or start with `*.` to match subdomains,
+so a site's own session cookie (for example on `.orfe.princeton.edu`) is
+never shared. For a site that signs in through Entra, set `SSO_LOGIN_PATH` to
+its OpenID Connect login path.
+
+To point an example script at one site, set `BSP_ENV_FILE`:
+
+```bash
+BSP_ENV_FILE=.env.orfe node examples/sync-redirects.js --map redirect-map.csv
 ```
 
 ### Authentication Status
