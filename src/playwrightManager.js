@@ -1997,10 +1997,10 @@ class PlaywrightManager {
       if (invalid) {
         throw new Error(invalid);
       }
-      if (!Buffer.isBuffer(buffer) || buffer.length === 0) {
+      if (!Buffer.isBuffer(buffer) || Array.isArray(buffer) || buffer.byteLength === 0) {
         throw new Error('File content must be a non-empty buffer');
       }
-      if (buffer.length > MAX_REQUEST_BYTES) {
+      if (buffer.byteLength > MAX_REQUEST_BYTES) {
         throw new Error(`File must be at most ${MAX_REQUEST_BYTES} bytes`);
       }
 

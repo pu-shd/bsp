@@ -65,7 +65,9 @@ describe('POST /media/:mediaType', () => {
   test.each([
     ['', /filename is required/],
     ['?filename=..%2Fetc%2Fpasswd', /path separator/],
-    ['?filename=a.pdf&published=yes', /published must be true or false/]
+    ['?filename=a.pdf&published=yes', /published must be true or false/],
+    ['?filename=a.pdf&filename=b.pdf', /filename must be given once/],
+    ['?filename=a.pdf&name=x&name=y', /name must be given once/]
   ])('rejects the query %s', async (query, message) => {
     const res = await upload(query);
     expect(res.status).toBe(400);

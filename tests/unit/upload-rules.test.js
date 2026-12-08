@@ -131,6 +131,9 @@ describe('site schema lookup', () => {
     expect(siteSchemaPath('https://kornhauser.princeton.edu', 'document', root))
       .toBe(path.join(root, 'sites', 'kornhauser.princeton.edu', 'document.json'));
     expect(siteSchemaPath('https://kornhauser.princeton.edu', '../x', root)).toBeNull();
+    // A relative root resolves, and the result stays under <root>/sites
+    expect(siteSchemaPath('https://kornhauser.princeton.edu', 'document', 'rel-root'))
+      .toBe(path.resolve('rel-root', 'sites', 'kornhauser.princeton.edu', 'document.json'));
   });
 
   test('loads the schema for the site in BASE_URL', () => {

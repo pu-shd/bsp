@@ -119,7 +119,10 @@ function siteHost(baseUrl) {
 function siteSchemaPath(baseUrl, mediaType, root = SCHEMAS_ROOT) {
   const host = siteHost(baseUrl);
   if (!host || validateMediaType(mediaType)) return null;
-  return path.join(root, 'sites', host, `${mediaType}.json`);
+  const sitesRoot = path.resolve(root, 'sites');
+  const schemaPath = path.resolve(sitesRoot, host, `${mediaType}.json`);
+  // Belt and braces: host and type are validated, but never leave schemas/sites
+  return schemaPath.startsWith(sitesRoot + path.sep) ? schemaPath : null;
 }
 
 /**

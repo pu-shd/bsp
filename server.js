@@ -771,6 +771,13 @@ app.post('/media/:mediaType', (req, res, next) => {
     const { mediaType } = req.params;
     const { filename, name, published } = req.query;
 
+    // Repeated query keys arrive as arrays; accept only single string values
+    const repeated = ['filename', 'name', 'published']
+      .find(key => req.query[key] !== undefined && typeof req.query[key] !== 'string');
+    if (repeated) {
+      return res.status(400).json({ success: false, error: `${repeated} must be given once, as a single value` });
+    }
+
     const invalid = validateMediaType(mediaType)
       || validateUploadFilename(filename)
       || (name !== undefined && (typeof name !== 'string' || name.length > 255)
@@ -781,7 +788,8 @@ app.post('/media/:mediaType', (req, res, next) => {
       return res.status(400).json({ success: false, error: invalid });
     }
 
-    if (!Buffer.isBuffer(req.body) || req.body.length === 0) {
+    const fileBytes = Buffer.isBuffer(req.body) ? req.body : null;
+    if (!fileBytes || fileBytes.length === 0) {
       return res.status(400).json({
         success: false,
         error: 'Send the file as the request body with Content-Type: application/octet-stream'
@@ -792,7 +800,7 @@ app.post('/media/:mediaType', (req, res, next) => {
 
     const result = await playwrightManager.uploadMedia(mediaType, {
       filename,
-      buffer: req.body,
+      buffer: fileBytes,
       name,
       published: published === undefined ? undefined : published === 'true'
     });
