@@ -21,6 +21,13 @@ const PlaywrightManager = require('./src/playwrightManager');
 const { rateLimit } = require('express-rate-limit');
 const { validateContentRequest } = require('./src/validation');
 const { MAX_REQUEST_BYTES, validateMediaType, validateUploadFilename } = require('./src/upload');
+const {
+  DEFAULT_STATUS_CODE,
+  MAX_URL_LENGTH,
+  normalizeSourcePath,
+  validateDestination,
+  validateStatusCode
+} = require('./src/redirects');
 
 // Debug flag for server logging
 const DEBUG_LOGGING = process.env.DEBUG_LOGGING === 'true';
@@ -808,6 +815,68 @@ app.post('/media/:mediaType', (req, res, next) => {
     res.status(result.success ? 201 : 422).json(result);
   } catch (error) {
     console.error('Media upload error:', error);
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
+// Look up the redirects for one old URL or path.
+// Query: source (required), e.g. /~user/old.pdf or https://site/~user/old.pdf
+app.get('/redirects', async (req, res) => {
+  try {
+    const { source } = req.query;
+    if (typeof source !== 'string') {
+      return res.status(400).json({ success: false, error: 'source must be given once, as a single value' });
+    }
+    const normalized = normalizeSourcePath(source);
+    if (normalized.error) {
+      return res.status(400).json({ success: false, error: normalized.error });
+    }
+    if (!requireSession(res)) return;
+
+    const result = await playwrightManager.findRedirects(source);
+    res.json({ success: true, ...result });
+  } catch (error) {
+    console.error('Redirect lookup error:', error);
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
+// Create a redirect, or point the existing one at a new destination.
+// Body (JSON): { source, destination, statusCode?: 301, enabled?: true,
+//   keep?: [destination prefixes whose existing redirects are left alone] }
+app.put('/redirects', async (req, res) => {
+  try {
+    const body = req.body && typeof req.body === 'object' && !Array.isArray(req.body) ? req.body : null;
+    if (!body) {
+      return res.status(400).json({ success: false, error: 'Send a JSON object body' });
+    }
+    const { source, destination, enabled } = body;
+    const statusCode = body.statusCode === undefined ? DEFAULT_STATUS_CODE : body.statusCode;
+    const keep = body.keep === undefined ? [] : body.keep;
+
+    const normalized = normalizeSourcePath(source);
+    const invalid = normalized.error
+      || validateDestination(destination)
+      || validateStatusCode(statusCode)
+      || (enabled !== undefined && typeof enabled !== 'boolean' ? 'enabled must be true or false' : null)
+      || (!Array.isArray(keep) || keep.length > 20
+        || keep.some(prefix => typeof prefix !== 'string' || !prefix || prefix.length > MAX_URL_LENGTH)
+        ? 'keep must be a list of at most 20 non-empty strings' : null);
+    if (invalid) {
+      return res.status(400).json({ success: false, error: invalid });
+    }
+    if (!requireSession(res)) return;
+
+    const result = await playwrightManager.saveRedirect({
+      source,
+      destination,
+      statusCode,
+      enabled: enabled === undefined ? true : enabled,
+      keep
+    });
+    res.status(result.success ? 200 : 422).json(result);
+  } catch (error) {
+    console.error('Redirect save error:', error);
     res.status(500).json({ success: false, error: error.message });
   }
 });

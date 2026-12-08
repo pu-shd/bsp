@@ -10,6 +10,21 @@ const {
   validateMediaType,
   validateUploadFilename
 } = require('./upload');
+const {
+  REDIRECT_PATHS,
+  REDIRECT_FIELDS,
+  DEFAULT_STATUS_CODE,
+  MAX_LIST_PAGES,
+  normalizeSourcePath,
+  sourceKey,
+  validateDestination,
+  validateStatusCode,
+  destinationKey,
+  matchesPrefix,
+  readRedirectRows,
+  readRedirectForm,
+  readRedirectSaveOutcome
+} = require('./redirects');
 
 // Debug flag - set DEBUG_LOGGING=true to enable detailed logging
 const DEBUG_LOGGING = process.env.DEBUG_LOGGING === 'true';
@@ -2184,6 +2199,281 @@ class PlaywrightManager {
     }
 
     return { ok: false, error: `no upload result after ${Math.round(timeoutMs / 1000)}s` };
+  }
+
+  /**
+   * Find the redirects whose source is the given old URL or path. Matching
+   * follows the Redirect module: case-insensitive, trailing slash ignored.
+   *
+   * @returns {Promise<{source: string, matches: Array<{id, source, destination, statusCode}>}>}
+   */
+  async findRedirects(source) {
+    if (!this.page) throw new Error('No active page for redirect lookup');
+    const baseUrl = this.requireBaseUrl('redirect lookup');
+    const normalized = normalizeSourcePath(source, new URL(baseUrl).hostname);
+    if (normalized.error) throw new Error(normalized.error);
+
+    const key = sourceKey(normalized.path);
+    const listUrl = new URL(this.buildUrl(baseUrl, REDIRECT_PATHS.list));
+    // The filter is a substring match: drop the trailing slash so "a/b/"
+    // still finds a redirect stored as "a/b"
+    listUrl.searchParams.set('redirect_source__path', normalized.path.replace(/\/+$/, ''));
+
+    const matches = [];
+    let url = listUrl.href;
+    for (let page = 0; url && page < MAX_LIST_PAGES; page++) {
+      await this.page.goto(url, { waitUntil: 'domcontentloaded', timeout: TIMEOUTS.NAVIGATION });
+      this.assertOnAdminPath(REDIRECT_PATHS.list, 'the redirect list');
+      const result = await this.evaluateSettled(readRedirectRows);
+      matches.push(...result.rows.filter(row => sourceKey(row.source) === key));
+      url = result.next;
+    }
+    return { source: normalized.path, matches };
+  }
+
+  /**
+   * Create a redirect from an old URL or path, or point the existing one at a
+   * new destination.
+   *
+   * @param {Object} request
+   * @param {string} request.source - Old URL or path on this site
+   * @param {string} request.destination - Absolute URL or "/path"
+   * @param {number} [request.statusCode=301]
+   * @param {boolean} [request.enabled=true]
+   * @param {string[]} [request.keep] - Leave an existing redirect alone when
+   *   its destination starts with one of these
+   * @returns {Promise<Object>} action is created, updated, unchanged or kept
+   */
+  async saveRedirect({ source, destination, statusCode = DEFAULT_STATUS_CODE, enabled = true, keep = [] } = {}) {
+    let saveClicked = false;
+    try {
+      if (!this.page) throw new Error('No active page for redirect update');
+      const baseUrl = this.requireBaseUrl('redirect update');
+      const normalized = normalizeSourcePath(source, new URL(baseUrl).hostname);
+      const invalid = normalized.error || validateDestination(destination) || validateStatusCode(statusCode)
+        || (typeof enabled !== 'boolean' ? 'enabled must be true or false' : null);
+      if (invalid) throw new Error(invalid);
+      // Drupal drops a trailing slash from the request before matching, so a
+      // source stored with one would never match. Store it without.
+      const sourcePath = normalized.path.replace(/\/+$/, '');
+      const wanted = { destination, statusCode, enabled };
+
+      const found = await this.findRedirects(normalized.path);
+      const notes = found.matches.length > 1
+        ? [`${found.matches.length} redirects share this source (ids ${found.matches.map(m => m.id).join(', ')}); used ${found.matches[0].id}`]
+        : [];
+
+      if (found.matches.length > 0) {
+        const existing = found.matches[0];
+        if (destinationKey(existing.destination) !== destinationKey(destination)
+          && matchesPrefix(existing.destination, keep)) {
+          return this.redirectResult('kept', sourcePath, existing.id, existing.destination, wanted, notes);
+        }
+        const outcome = await this.updateRedirect(existing.id, wanted, () => { saveClicked = true; });
+        return this.redirectResult(outcome.action, sourcePath, existing.id, outcome.previous, wanted, notes);
+      }
+
+      await this.page.goto(this.buildUrl(baseUrl, REDIRECT_PATHS.add), {
+        waitUntil: 'domcontentloaded', timeout: TIMEOUTS.NAVIGATION
+      });
+      this.assertOnAdminPath(REDIRECT_PATHS.add, 'the add-redirect form');
+      await this.fillRedirectForm({ source: sourcePath, ...wanted });
+      saveClicked = true;
+      const saved = await this.submitRedirectForm(REDIRECT_PATHS.add);
+
+      if (!saved.ok) {
+        if (!saved.duplicateId) throw new Error(`Save failed: ${saved.detail}`);
+        // The module found a duplicate the list filter missed (another
+        // language, or a differently encoded path): update that one instead.
+        saveClicked = false;
+        notes.push(`the site reported an existing redirect (id ${saved.duplicateId})`);
+        const current = await this.openRedirectForm(saved.duplicateId);
+        if (destinationKey(current.destination) !== destinationKey(destination)
+          && matchesPrefix(current.destination, keep)) {
+          return this.redirectResult('kept', sourcePath, saved.duplicateId, current.destination, wanted, notes);
+        }
+        const outcome = await this.updateRedirect(saved.duplicateId, wanted, () => { saveClicked = true; }, current);
+        return this.redirectResult(outcome.action, sourcePath, saved.duplicateId, outcome.previous, wanted, notes);
+      }
+
+      // Read the new redirect back: confirms it was stored, and gives its id
+      const after = await this.findRedirects(sourcePath);
+      const created = after.matches.find(m => destinationKey(m.destination) === destinationKey(destination))
+        || after.matches[0];
+      if (!created) notes.push('saved, but the new redirect did not show up in the list');
+      return this.redirectResult('created', sourcePath, created ? created.id : null, null, wanted, notes);
+    } catch (error) {
+      if (saveClicked && !/^Save failed:/.test(error.message)) {
+        return {
+          success: false,
+          possiblySaved: true,
+          source,
+          error: `${error.message}. The redirect may have been saved; check the site before retrying.`
+        };
+      }
+      return { success: false, source, error: error.message };
+    }
+  }
+
+  redirectResult(action, source, id, previousDestination, wanted, notes) {
+    return {
+      success: true,
+      action,
+      id,
+      source,
+      destination: wanted.destination,
+      statusCode: wanted.statusCode,
+      enabled: wanted.enabled,
+      previousDestination: previousDestination || null,
+      notes
+    };
+  }
+
+  requireBaseUrl(purpose) {
+    const baseUrl = process.env.BASE_URL;
+    if (!baseUrl) throw new Error(`BASE_URL environment variable is required for ${purpose}`);
+    return baseUrl;
+  }
+
+  // Throw unless the page is on the given admin path (a CAS redirect keeps
+  // the path only in its query string, so compare the pathname).
+  assertOnAdminPath(adminPath, label) {
+    const landed = this.page.url();
+    let pathname = '';
+    try {
+      pathname = new URL(landed).pathname.replace(/\/+$/, '');
+    } catch {
+      // fall through to the error
+    }
+    if (pathname !== `/${adminPath}` && !pathname.endsWith(`/${adminPath}`)) {
+      throw new Error(
+        `Could not open ${label} (landed on ${landed}). ` +
+        'Check that the session is logged in and may administer redirects.'
+      );
+    }
+  }
+
+  async openRedirectForm(id) {
+    const baseUrl = this.requireBaseUrl('redirect update');
+    await this.page.goto(this.buildUrl(baseUrl, REDIRECT_PATHS.edit(id)), {
+      waitUntil: 'domcontentloaded', timeout: TIMEOUTS.NAVIGATION
+    });
+    this.assertOnAdminPath(REDIRECT_PATHS.edit(id), `redirect ${id}`);
+    const current = await this.evaluateSettled(readRedirectForm, REDIRECT_FIELDS);
+    if (!current) throw new Error(`Redirect ${id} has no editable form`);
+    return current;
+  }
+
+  /**
+   * Point redirect `id` at the wanted destination, unless it already is.
+   * A source stored with a trailing slash never matches, so it is trimmed.
+   * Pass `current` when the edit form is already open.
+   */
+  async updateRedirect(id, wanted, onSave, current = null) {
+    const values = current || await this.openRedirectForm(id);
+    const trimmedSource = values.source.replace(/\/+$/, '');
+    const same = destinationKey(values.destination) === destinationKey(wanted.destination)
+      && values.statusCode === wanted.statusCode
+      && values.enabled === wanted.enabled
+      && trimmedSource === values.source;
+    if (same) return { action: 'unchanged', previous: values.destination };
+
+    await this.fillRedirectForm({
+      ...wanted,
+      ...(trimmedSource !== values.source ? { source: trimmedSource } : {})
+    });
+    onSave();
+    const saved = await this.submitRedirectForm(REDIRECT_PATHS.edit(id));
+    if (!saved.ok) throw new Error(`Save failed: ${saved.detail}`);
+    return { action: 'updated', previous: values.destination };
+  }
+
+  /**
+   * Wait until no Drupal AJAX request is running: jQuery has nothing in
+   * flight, no throbber shows, and no form text field is disabled.
+   */
+  async waitForAjaxIdle(timeoutMs = TIMEOUTS.FORM_LOAD) {
+    try {
+      await this.page.waitForFunction(() => {
+        const jq = window.jQuery;
+        if (jq && jq.active > 0) return false;
+        if (document.querySelector('.ajax-progress')) return false;
+        return !Array.from(document.querySelectorAll('form input[type="text"], form select'))
+          .some(el => el.disabled);
+      }, null, { timeout: timeoutMs, polling: 100 });
+    } catch {
+      this.debugLog('AJAX still busy after waiting; continuing');
+    }
+  }
+
+  async fillRedirectForm({ source, destination, statusCode, enabled }) {
+    try {
+      await this.page.waitForSelector(REDIRECT_FIELDS.destination, { timeout: TIMEOUTS.FORM_LOAD });
+    } catch {
+      throw new Error('Redirect form not found on the page');
+    }
+    if (source !== undefined) {
+      await this.page.fill(REDIRECT_FIELDS.source, source);
+      // Leaving the field starts the module's "already redirected?" AJAX
+      // check, which disables the field until it answers. Let it finish now.
+      await this.page.locator(REDIRECT_FIELDS.source).blur();
+      await this.waitForAjaxIdle();
+    }
+    await this.page.fill(REDIRECT_FIELDS.destination, destination);
+    if (await this.page.locator(REDIRECT_FIELDS.statusCode).count() > 0) {
+      await this.page.selectOption(REDIRECT_FIELDS.statusCode, String(statusCode));
+    } else if (statusCode !== DEFAULT_STATUS_CODE) {
+      throw new Error('This site\'s redirect form has no status code field');
+    }
+    if (await this.page.locator(REDIRECT_FIELDS.enabled).count() > 0) {
+      await this.page.setChecked(REDIRECT_FIELDS.enabled, enabled);
+    } else if (!enabled) {
+      throw new Error('This site\'s redirect form has no Enabled field');
+    }
+  }
+
+  /**
+   * Click Save and report whether the form went through. Staying on the form
+   * path means validation failed.
+   */
+  async submitRedirectForm(formPath) {
+    let saveButton = this.page.locator(REDIRECT_FIELDS.save).first();
+    if (await saveButton.count() === 0) {
+      saveButton = this.page.locator('form [data-drupal-selector="edit-submit"]').first();
+    }
+    if (await saveButton.count() === 0) throw new Error('Could not find the Save button on the redirect form');
+
+    // A disabled field is not submitted: never Save while an AJAX request
+    // has the form's fields switched off
+    await this.waitForAjaxIdle();
+    await this.page.evaluate(() => { window.__bspBeforeSave = true; });
+    await saveButton.click();
+    try {
+      await this.page.waitForFunction(
+        () => !window.__bspBeforeSave && document.readyState !== 'loading',
+        null,
+        { timeout: TIMEOUTS.NETWORK_IDLE }
+      );
+    } catch {
+      this.debugLog('No new page after redirect Save; checking for errors');
+    }
+
+    const outcome = await this.evaluateSettled(readRedirectSaveOutcome);
+    let pathname = '';
+    try {
+      pathname = new URL(this.page.url()).pathname.replace(/\/+$/, '');
+    } catch {
+      // treated as still on the form
+    }
+    const stillOnForm = !pathname || pathname.endsWith(`/${formPath}`);
+    if (stillOnForm || outcome.errors.length > 0) {
+      return {
+        ok: false,
+        duplicateId: outcome.duplicateId,
+        detail: outcome.errors.length > 0 ? outcome.errors.join(' ') : 'the form did not save'
+      };
+    }
+    return { ok: true, message: outcome.status };
   }
 
   async loadSchemaForContentType(contentType) {
