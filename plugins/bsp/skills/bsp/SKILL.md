@@ -2,7 +2,7 @@
 name: bsp
 description: Operate BSP (Build Sites Programmatically), a Dockerised Playwright service that drives Drupal admin forms over a local REST API. Use when creating, updating, exporting or bulk-importing Drupal content, uploading files as media, managing URL redirects, editing Layout Builder blocks, running one BSP instance per site with a shared CAS or Entra sign-in, or reading and checking BSP site schemas (bsp-site-schemas).
 license: MIT
-compatibility: Runs on macOS, Linux or Windows (PowerShell) in a local session with a shell, such as Claude Code, Codex, or the ChatGPT desktop app's local Work or Codex view. Needs a clone of the BSP repo, Docker with docker-compose, Node 26, and network access to localhost. A person signs in once through noVNC.
+compatibility: Runs on macOS, Linux or Windows (PowerShell) in a local session with a shell, such as Claude Code, Codex, or the ChatGPT desktop app's local Work or Codex view. Needs a clone of the BSP repo, Node 26, network access to localhost, and either Chrome or Edge (native mode) or Docker with docker-compose. A person signs in once, in a browser window or through noVNC.
 metadata:
   short-description: Drive Drupal sites through BSP's API and site schemas
   repository: https://github.com/pu-shd/bsp
@@ -59,14 +59,16 @@ on the command line, especially in PowerShell.
 
 - `authenticated`: ready to work.
 - `needs-login`: a person must sign in. Run
-  `node scripts/bsp-site.js login <site>`, have them use the printed noVNC
-  URL, then run `node scripts/bsp-site.js save <site>`.
+  `node scripts/bsp-site.js login <site>`. It prints where they sign in: a
+  noVNC URL, or, for a native site, the browser window that opened on their
+  screen. Then run `node scripts/bsp-site.js save <site>`.
 - `uncertain`: the site was unreachable or answered unexpectedly. Retry
   before you assume the session is gone.
 
 If a call says `no BSP instance answered`, `curl` exits with code 7, or
 Docker says `permission denied` on its socket, your sandbox may be blocking
-local network access, even though BSP is running. Ask the user to approve the command or allow network access for the
+local network access, even though BSP is running. A sandbox can also stop
+a native site's browser from starting. Ask the user to approve the command or allow network access for the
 sandbox. Do not restart BSP or conclude that it is down.
 
 If no instance is running, `node scripts/bsp-site.js up <site>` starts one. It loads
