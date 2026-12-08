@@ -15,7 +15,15 @@ const path = require('path');
  * and would otherwise miss settings like BSP_API_PORT. Existing environment
  * variables always win, so an explicit export still overrides the file.
  */
-function loadEnvFile(envPath = path.join(__dirname, '..', '.env')) {
+/**
+ * The env file the scripts read: BSP_ENV_FILE when set (one per site, such as
+ * .env.orfe, relative to the project), else .env.
+ */
+function envFilePath(env = process.env, root = path.join(__dirname, '..')) {
+  return env.BSP_ENV_FILE ? path.resolve(root, env.BSP_ENV_FILE) : path.join(root, '.env');
+}
+
+function loadEnvFile(envPath = envFilePath()) {
   let contents;
   try {
     contents = fs.readFileSync(envPath, 'utf-8');
@@ -132,6 +140,7 @@ async function ensureAuthenticated(apiBase) {
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 module.exports = {
+  envFilePath,
   loadEnvFile,
   DEFAULT_API_BASE,
   DEFAULT_PORT,
