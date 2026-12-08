@@ -1,0 +1,13 @@
+{
+  "name": "pu-shd-bsp",
+  "owner": { "name": "pu-shd" },
+  "description": "The BSP agent skill, installable from this repo",
+  "plugins": [
+    {
+      "name": "bsp",
+      "source": "./",
+      "description": "Drive Drupal sites through BSP's REST API, example scripts and site schemas",
+      "version": "1.0.0"
+    }
+  ]
+}
