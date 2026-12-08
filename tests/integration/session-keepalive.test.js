@@ -54,7 +54,10 @@ async function startStandIns() {
       if (!state.tickets.delete(ticket)) { res.writeHead(403); return res.end('bad ticket'); }
       const id = `s${state.nextId++}`;
       state.sessions.add(id);
-      res.writeHead(302, { 'Set-Cookie': `SSESSsite=${id}; Path=/; HttpOnly`, Location: url.searchParams.get('destination') || '/' });
+      // Like Drupal: only a local path is followed as the destination
+      const destination = url.searchParams.get('destination') || '/';
+      const local = /^\/(?!\/)/.test(destination) ? new URL(destination, siteBase).pathname : '/';
+      res.writeHead(302, { 'Set-Cookie': `SSESSsite=${id}; Path=/; HttpOnly`, Location: local });
       return res.end();
     }
     if (url.pathname === '/work') {
@@ -71,9 +74,21 @@ async function startStandIns() {
     const html = markup => { res.writeHead(200, { 'Content-Type': 'text/html' }); res.end(markup); };
     if (req.method === 'POST') state.posts++;
     const issue = service => {
+      // Like CAS: only a registered service (the stand-in site) gets a ticket
+      let target;
+      try {
+        target = new URL(service);
+      } catch {
+        target = null;
+      }
+      if (!target || target.origin !== new URL(siteBase).origin) {
+        res.writeHead(400);
+        return res.end('unknown service');
+      }
       const ticket = `ST-${state.nextId++}`;
       state.tickets.add(ticket);
-      res.writeHead(302, { Location: `${service}${service.includes('?') ? '&' : '?'}ticket=${ticket}` });
+      target.searchParams.set('ticket', ticket);
+      res.writeHead(302, { Location: new URL(`${target.pathname}${target.search}`, siteBase).href });
       res.end();
     };
     if (url.pathname === '/cas/login') {
