@@ -111,6 +111,38 @@ reads the plugin straight from this repo or your clone; nothing is published.
 
 ### ChatGPT desktop app (Windows and macOS)
 
+**Windows, in one step.** Open **Command Prompt** (not PowerShell) and run:
+
+```
+cd /d %USERPROFILE%
+curl.exe -fLo bsp.zip https://github.com/pu-shd/bsp/archive/refs/heads/main.zip
+tar -xf bsp.zip
+del bsp.zip
+cd bsp-main
+setup-windows.cmd
+```
+
+`setup-windows.cmd` uses only tools built into Windows 10 (1803 and later)
+and 11. It needs no admin rights, Git, Docker or PowerShell scripts. It
+downloads only what is missing:
+
+- **Node 26:** an installed Node 26 is used as is. Otherwise it downloads the
+  official portable Node into `bsp-main\node` and checks its SHA-256. PATH and
+  the registry are not changed.
+- **BSP's runtime packages:** `npm ci --omit=dev`, without Playwright's
+  browsers. BSP uses the Edge (or Chrome) you already have.
+- **Plugin:** it adds BSP to your personal plugin list (step 2 below).
+
+Run `setup-windows.cmd --dry-run` first to see what it would do. Rerunning it
+is safe. If Windows refuses to run the downloaded Node, your organization
+blocks programs in user folders; ask IT to install Node 26, then rerun. Then
+create a site file as in [Native mode](#native-mode-no-docker), and continue
+at step 3. Use `scripts\bsp-site.cmd` in place of `node scripts/bsp-site.js`.
+The zip leaves out the private `schemas/sites` submodule. Uploads that need a
+site schema require a clone with access to it.
+
+**macOS, or by hand:**
+
 1. Install Node 26 and Git, and Google Chrome on macOS (Windows already has
    Edge). Clone this repo **inside your home folder** (for example
    `Documents`), run `npm ci` there as in
@@ -1294,8 +1326,9 @@ its own throwaway browser profile, never yours, and stays hidden except
 while a person signs in.
 
 Requirements: Node 26, Git, and Google Chrome (macOS, Linux) or Microsoft
-Edge (Windows, built in). Install the dependencies once, without Playwright's
-own browsers:
+Edge (Windows, built in). On Windows, `setup-windows.cmd` does all of this
+(see [ChatGPT desktop app](#chatgpt-desktop-app-windows-and-macos)).
+Otherwise, install the dependencies once, without Playwright's own browsers:
 
 ```
 PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 npm ci                    # bash, zsh

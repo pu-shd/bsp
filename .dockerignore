@@ -1,6 +1,8 @@
 # Dependencies are installed inside the image via `npm ci`; copying the host
 # tree over them can mismatch Playwright's expected browser revision.
 node_modules/
+node/
+node.partial/
 npm-debug.log*
 
 # Local secrets and state

@@ -1,5 +1,8 @@
 # Dependencies
 node_modules/
+# Portable Node from setup-windows.cmd
+/node/
+/node.partial/
 npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
