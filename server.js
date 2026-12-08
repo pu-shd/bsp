@@ -19,6 +19,9 @@ const helmet = require('helmet');
 const morgan = require('morgan');
 const PlaywrightManager = require('./src/playwrightManager');
 const { safeErrorMessage } = require('./src/session');
+const path = require('path');
+const { runtimeSettings } = require('./src/runtime');
+const RUNTIME = runtimeSettings();
 const { rateLimit } = require('express-rate-limit');
 const { validateContentRequest } = require('./src/validation');
 const { MAX_REQUEST_BYTES, validateMediaType, validateUploadFilename } = require('./src/upload');
@@ -37,7 +40,7 @@ const fsSync = require('fs'); // For synchronous debug logging
 // Debug logging helper
 function debugLog(message) {
   if (DEBUG_LOGGING) {
-    fsSync.appendFileSync('/tmp/debug.log', `${message}\n`);
+    fsSync.appendFileSync(path.join(RUNTIME.tmpDir, 'debug.log'), `${message}\n`);
   }
 }
 
@@ -78,7 +81,7 @@ app.use(generalLimiter);
 // Request logging middleware
 app.use((req, res, next) => {
   const fs = require('fs');
-  fs.appendFileSync('/tmp/requests.log', `${new Date().toISOString()} ${req.method} ${req.url}\n`);
+  fs.appendFileSync(path.join(RUNTIME.tmpDir, 'requests.log'), `${new Date().toISOString()} ${req.method} ${req.url}\n`);
   next();
 });
 
@@ -90,7 +93,7 @@ const playwrightManager = new PlaywrightManager();
 // Test route
 app.get('/test', (req, res) => {
   const fs = require('fs');
-  fs.appendFileSync('/tmp/test.log', `Test route hit at ${new Date().toISOString()}\n`);
+  fs.appendFileSync(path.join(RUNTIME.tmpDir, 'test.log'), `Test route hit at ${new Date().toISOString()}\n`);
   res.json({ message: 'Test route works' });
 });
 
@@ -99,7 +102,9 @@ app.get('/health', (req, res) => {
   res.json({
     status: 'healthy',
     timestamp: new Date().toISOString(),
-    service: 'drupal-ui-automation'
+    service: 'drupal-ui-automation',
+    pid: process.pid,
+    runtime: RUNTIME.native ? 'native' : 'docker'
   });
 });
 
@@ -141,6 +146,17 @@ app.post('/login/interactive', authLimiter, async (req, res) => {
     // Small delay to ensure context is fully ready
     await new Promise(resolve => setTimeout(resolve, 500));
 
+    if (RUNTIME.native) {
+      return res.json({
+        success: true,
+        message: 'Interactive login window opened',
+        novncUrl: null,
+        instructions: `A ${RUNTIME.channel === 'msedge' ? 'Microsoft Edge' : 'Google Chrome'} window opened on this computer. ` +
+          'Sign in there, then save the session with POST /login/save. BSP then carries on without the window.',
+        contextId: Date.now().toString()
+      });
+    }
+
     // Return connection info for noVNC access
     const novncUrl = process.env.NOVNC_URL || 'http://localhost:8080/vnc.html';
 
@@ -158,7 +174,7 @@ app.post('/login/interactive', authLimiter, async (req, res) => {
       success: false,
       error: error.message,
       details: error.toString(),
-      suggestion: 'Check browser launch configuration and Xvfb display'
+      suggestion: RUNTIME.native ? 'Check that the browser named by BSP_BROWSER_CHANNEL is installed' : 'Check browser launch configuration and Xvfb display'
     });
   }
 });
@@ -203,7 +219,9 @@ app.post('/login/navigate', authLimiter, async (req, res) => {
       success: true,
       message: 'Navigated to default login URL',
       url: defaultUrl,
-      instructions: 'Complete login manually via noVNC interface, then save the session with /login/save'
+      instructions: RUNTIME.native
+        ? 'Complete login in the browser window on this computer, then save the session with /login/save'
+        : 'Complete login manually via noVNC interface, then save the session with /login/save'
     });
   } catch (error) {
     console.error('Navigation error:', error);
@@ -226,9 +244,12 @@ app.post('/login/save', authLimiter, async (req, res) => {
     }
 
     await playwrightManager.saveStorageState();
+    // Natively, close the sign-in window and carry on hidden with the session
+    const background = await playwrightManager.continueInBackground();
+    if (background) playwrightManager.startKeepalive();
     res.json({
       success: true,
-      message: 'Authentication state saved'
+      message: background ? 'Authentication state saved; continuing without the window' : 'Authentication state saved'
     });
   } catch (error) {
     console.error('Save auth state error:', error);
@@ -279,8 +300,8 @@ app.post('/login/sso', authLimiter, async (req, res) => {
       return res.status(409).json({
         success: false,
         ...result,
-        instructions: 'No usable shared sign-in. Log in via noVNC (POST /login/interactive, then /login/save); ' +
-          'every other site instance can then use POST /login/sso.'
+        instructions: `No usable shared sign-in. Log in ${RUNTIME.native ? 'in a browser window on this computer' : 'via noVNC'} ` +
+          '(POST /login/interactive, then /login/save); every other site instance can then use POST /login/sso.'
       });
     }
     res.status(503).json({ success: false, ...result });
@@ -303,7 +324,7 @@ app.get('/debug/screenshot', async (req, res) => {
     res.json({
       success: true,
       screenshotPath: screenshotPath,
-      message: 'Screenshot saved to /tmp'
+      message: `Screenshot saved to ${RUNTIME.tmpDir}`
     });
   } catch (error) {
     console.error('Screenshot error:', error);
@@ -479,34 +500,34 @@ app.get('/content/form-options/:contentType', async (req, res) => {
 // Get detailed content information by node ID
 app.get('/content/detail/:nodeId', async (req, res) => {
   const fs = require('fs');
-  fs.appendFileSync('/tmp/debug.log', `Route hit with params: ${JSON.stringify(req.params)}\n`);
+  fs.appendFileSync(path.join(RUNTIME.tmpDir, 'debug.log'), `Route hit with params: ${JSON.stringify(req.params)}\n`);
   try {
-    fs.appendFileSync('/tmp/debug.log', 'Checking playwright manager ready\n');
+    fs.appendFileSync(path.join(RUNTIME.tmpDir, 'debug.log'), 'Checking playwright manager ready\n');
     if (!playwrightManager.isReady()) {
-      fs.appendFileSync('/tmp/debug.log', 'Manager not ready\n');
+      fs.appendFileSync(path.join(RUNTIME.tmpDir, 'debug.log'), 'Manager not ready\n');
       return res.status(400).json({
         success: false,
         error: 'No active browser session. Call /login/interactive first.'
       });
     }
 
-    fs.appendFileSync('/tmp/debug.log', 'Parsing nodeId\n');
+    fs.appendFileSync(path.join(RUNTIME.tmpDir, 'debug.log'), 'Parsing nodeId\n');
     const nodeId = parseInt(req.params.nodeId);
-    fs.appendFileSync('/tmp/debug.log', `Parsed nodeId: ${nodeId}\n`);
+    fs.appendFileSync(path.join(RUNTIME.tmpDir, 'debug.log'), `Parsed nodeId: ${nodeId}\n`);
     if (isNaN(nodeId) || nodeId < 1) {
-      fs.appendFileSync('/tmp/debug.log', 'Invalid nodeId\n');
+      fs.appendFileSync(path.join(RUNTIME.tmpDir, 'debug.log'), 'Invalid nodeId\n');
       return res.status(400).json({
         success: false,
         error: 'Invalid node ID. Must be a positive integer.'
       });
     }
 
-    fs.appendFileSync('/tmp/debug.log', 'Calling getContentDetail\n');
+    fs.appendFileSync(path.join(RUNTIME.tmpDir, 'debug.log'), 'Calling getContentDetail\n');
     const result = await playwrightManager.getContentDetail(nodeId);
-    fs.appendFileSync('/tmp/debug.log', `getContentDetail returned: ${JSON.stringify(result)}\n`);
+    fs.appendFileSync(path.join(RUNTIME.tmpDir, 'debug.log'), `getContentDetail returned: ${JSON.stringify(result)}\n`);
     res.json(result);
   } catch (error) {
-    fs.appendFileSync('/tmp/debug.log', `Content detail error: ${error.message}\n`);
+    fs.appendFileSync(path.join(RUNTIME.tmpDir, 'debug.log'), `Content detail error: ${error.message}\n`);
     res.status(500).json({
       success: false,
       error: error.message
@@ -949,8 +970,8 @@ process.on('SIGINT', async () => {
 
 // Only start the server if not in test mode
 if (process.env.NODE_ENV !== 'test') {
-  app.listen(PORT, () => {
-    console.log(`Server running on port ${PORT}`);
+  app.listen(PORT, RUNTIME.listenHost, () => {
+    console.log(`Server running on ${RUNTIME.listenHost}:${PORT}${RUNTIME.native ? ` (native, ${RUNTIME.channel})` : ''}`);
     console.log(`Health check: http://localhost:${PORT}/health`);
     console.log(`Playwright ready: http://localhost:${PORT}/playwright/ready`);
   });
