@@ -167,7 +167,7 @@ describe('PlaywrightManager Unit Tests', () => {
     test('should initialize with keepalive enabled by default', () => {
       const mgr = new PlaywrightManager();
       expect(mgr.keepaliveEnabled).toBe(true);
-      expect(mgr.keepaliveIntervalMinutes).toBe(60);
+      expect(mgr.keepaliveIntervalMinutes).toBe(20);
       expect(mgr.keepaliveInterval).toBeNull();
     });
 
@@ -186,7 +186,7 @@ describe('PlaywrightManager Unit Tests', () => {
     test('should use default interval when KEEPALIVE_INTERVAL_MINUTES is invalid', () => {
       process.env.KEEPALIVE_INTERVAL_MINUTES = 'invalid';
       const mgr = new PlaywrightManager();
-      expect(mgr.keepaliveIntervalMinutes).toBe(60);
+      expect(mgr.keepaliveIntervalMinutes).toBe(20);
     });
 
     test('should constrain interval to minimum (5 minutes)', () => {
@@ -235,7 +235,7 @@ describe('PlaywrightManager Unit Tests', () => {
       const status = manager.getKeepaliveStatus();
       expect(status.enabled).toBe(true);
       expect(status.running).toBe(false);
-      expect(status.intervalMinutes).toBe(60);
+      expect(status.intervalMinutes).toBe(20);
       expect(status.circuitBreaker).toBeDefined();
       expect(status.circuitBreaker.open).toBe(false);
       expect(status.circuitBreaker.consecutiveFailures).toBe(0);
@@ -247,7 +247,7 @@ describe('PlaywrightManager Unit Tests', () => {
       const status = manager.getKeepaliveStatus();
       expect(status.enabled).toBe(true);
       expect(status.running).toBe(true);
-      expect(status.intervalMinutes).toBe(60);
+      expect(status.intervalMinutes).toBe(20);
       expect(status.circuitBreaker).toBeDefined();
       clearInterval(manager.keepaliveInterval);
       manager.keepaliveInterval = null;

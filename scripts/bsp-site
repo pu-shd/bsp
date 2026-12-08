@@ -1,0 +1,157 @@
+#!/usr/bin/env bash
+# Run one BSP instance per Drupal site.
+#
+# Each site has its own env file, .env.<site>, with at least:
+#   BASE_URL=https://orfe.princeton.edu
+#   BSP_API_PORT=3001  BSP_NOVNC_PORT=8081  BSP_VNC_PORT=5901
+#   BSP_STORAGE_DIR=./storage/orfe  BSP_TMP_DIR=./tmp/orfe
+# and runs as its own Compose project, bsp-<site>. All instances share
+# ./storage/shared (BSP_SHARED_DIR), where each one leaves its identity-
+# provider cookies, so one interactive login signs in every site.
+#
+# Usage: scripts/bsp-site [--dry-run] <command> [site]
+#   list               Sites with an env file, their ports and session state
+#   up <site>          Start the instance, then load its saved session or sign
+#                      in from the shared provider cookies
+#   sso <site>         Sign in from the shared provider cookies (no prompt)
+#   login <site>       Open an interactive login (finish in noVNC, then "save")
+#   save <site>        Save the session after an interactive login
+#   status [site]      Keepalive and session state (all sites when omitted)
+#   down <site>        Stop and remove the instance
+#
+# --dry-run prints the docker-compose and curl commands instead of running them.
+
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+DRY_RUN=0
+
+die() { echo "Error: $*" >&2; exit 1; }
+
+usage() { sed -n '2,25p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
+
+run() {
+  if [[ $DRY_RUN -eq 1 ]]; then
+    printf 'would run:'; printf ' %q' "$@"; printf '\n'
+  else
+    "$@"
+  fi
+}
+
+env_file_for() {
+  local site="$1"
+  [[ "$site" =~ ^[a-z0-9][a-z0-9-]*$ ]] || die "site names are lowercase letters, digits and dashes: \"$site\""
+  local file="$ROOT/.env.$site"
+  [[ -f "$file" ]] || die "no env file for \"$site\" (expected $file)"
+  printf '%s\n' "$file"
+}
+
+# Read one KEY=value from an env file without executing it
+env_value() {
+  local file="$1" key="$2"
+  awk -F= -v key="$key" '$1 == key { sub(/^[^=]*=/, ""); gsub(/^["'\'']|["'\'']$/, ""); print; exit }' "$file"
+}
+
+api_port() {
+  local file="$1" port
+  port="$(env_value "$file" BSP_API_PORT)"
+  [[ "$port" =~ ^[0-9]+$ ]] || die "$file needs a numeric BSP_API_PORT"
+  printf '%s\n' "$port"
+}
+
+check_site_file() {
+  local file="$1" key
+  for key in BASE_URL BSP_API_PORT BSP_NOVNC_PORT BSP_VNC_PORT BSP_STORAGE_DIR; do
+    [[ -n "$(env_value "$file" "$key")" ]] || die "$file must set $key (each site needs its own ports and storage)"
+  done
+}
+
+compose() {
+  local site="$1" file="$2"; shift 2
+  BSP_ENV_FILE="$file" run docker-compose -p "bsp-$site" --env-file "$file" -f "$ROOT/docker-compose.yml" "$@"
+}
+
+api() {
+  local port="$1" method="$2" path="$3"
+  run curl -sS -X "$method" -H 'Content-Type: application/json' "http://localhost:$port$path"
+}
+
+wait_healthy() {
+  local port="$1" i
+  [[ $DRY_RUN -eq 1 ]] && { echo "would wait for http://localhost:$port/health"; return; }
+  for i in $(seq 1 60); do
+    curl -sf "http://localhost:$port/health" >/dev/null 2>&1 && return 0
+    sleep 2
+  done
+  die "instance on port $port did not become healthy"
+}
+
+cmd_up() {
+  local site="$1" file port storage
+  file="$(env_file_for "$site")"; check_site_file "$file"
+  port="$(api_port "$file")"
+  storage="$(env_value "$file" BSP_STORAGE_DIR)"
+  run mkdir -p "$ROOT/${storage#./}" "$ROOT/storage/shared"
+  compose "$site" "$file" up -d --build
+  wait_healthy "$port"
+  if [[ -f "$ROOT/${storage#./}/storageState.json" ]]; then
+    api "$port" POST /login/load; echo
+  fi
+  # Confirms the saved session, or signs in from the shared provider cookies
+  api "$port" POST /login/sso; echo
+}
+
+cmd_list() {
+  local file site port
+  shopt -s nullglob
+  for file in "$ROOT"/.env.*; do
+    site="${file##*/.env.}"
+    [[ "$site" =~ ^[a-z0-9][a-z0-9-]*$ ]] || continue
+    port="$(env_value "$file" BSP_API_PORT)"
+    printf '%-20s %-40s api:%s\n' "$site" "$(env_value "$file" BASE_URL)" "${port:-?}"
+  done
+}
+
+cmd_status() {
+  local site file port
+  if [[ $# -eq 0 ]]; then
+    shopt -s nullglob
+    for file in "$ROOT"/.env.*; do
+      site="${file##*/.env.}"
+      [[ "$site" =~ ^[a-z0-9][a-z0-9-]*$ ]] || continue
+      cmd_status "$site"
+    done
+    return
+  fi
+  site="$1"; file="$(env_file_for "$site")"; port="$(api_port "$file")"
+  printf '%s: ' "$site"
+  if [[ $DRY_RUN -eq 1 ]]; then api "$port" GET /session/keepalive/status; return; fi
+  curl -sS "http://localhost:$port/session/keepalive/status" 2>/dev/null || printf 'not running'
+  echo
+}
+
+main() {
+  if [[ "${1:-}" == "--dry-run" ]]; then DRY_RUN=1; shift; fi
+  local command="${1:-}"; shift || true
+  case "$command" in
+    list) cmd_list ;;
+    up) [[ $# -eq 1 ]] || die "usage: bsp-site up <site>"; cmd_up "$1" ;;
+    down)
+      [[ $# -eq 1 ]] || die "usage: bsp-site down <site>"
+      compose "$1" "$(env_file_for "$1")" down ;;
+    sso|save)
+      [[ $# -eq 1 ]] || die "usage: bsp-site $command <site>"
+      api "$(api_port "$(env_file_for "$1")")" POST "/login/$command"; echo ;;
+    login)
+      [[ $# -eq 1 ]] || die "usage: bsp-site login <site>"
+      local file port; file="$(env_file_for "$1")"; port="$(api_port "$file")"
+      api "$port" POST /login/interactive; echo
+      api "$port" POST /login/navigate; echo
+      echo "Log in at http://localhost:$(env_value "$file" BSP_NOVNC_PORT)/vnc.html, then: scripts/bsp-site save $1" ;;
+    status) cmd_status "$@" ;;
+    ''|-h|--help|help) usage ;;
+    *) die "unknown command \"$command\" (try --help)" ;;
+  esac
+}
+
+main "$@"

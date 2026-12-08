@@ -4,7 +4,8 @@ const {
   getJSON,
   postJSON,
   putJSON,
-  ensureAuthenticated
+  ensureAuthenticated,
+  envFilePath
 } = require('../../src/apiClient');
 
 const API = 'http://localhost:3000';
@@ -26,6 +27,17 @@ describe('apiClient', () => {
   afterEach(() => {
     vi.restoreAllMocks();
     delete global.fetch;
+  });
+
+  describe('envFilePath', () => {
+    const root = '/repo';
+    test('defaults to .env in the project', () => {
+      expect(envFilePath({}, root)).toBe('/repo/.env');
+    });
+    test('follows BSP_ENV_FILE, relative to the project or absolute', () => {
+      expect(envFilePath({ BSP_ENV_FILE: '.env.orfe' }, root)).toBe('/repo/.env.orfe');
+      expect(envFilePath({ BSP_ENV_FILE: '/etc/bsp/kornhauser.env' }, root)).toBe('/etc/bsp/kornhauser.env');
+    });
   });
 
   describe('DEFAULT_API_BASE', () => {

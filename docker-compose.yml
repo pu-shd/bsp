@@ -10,11 +10,14 @@ services:
       - "${BSP_API_PORT:-3000}:3000"     # API server
       - "${BSP_NOVNC_PORT:-8080}:8080"   # noVNC web interface
       - "${BSP_VNC_PORT:-5900}:5900"     # VNC server (optional direct access)
+    # One instance per site: run each as its own Compose project with its
+    # own env file, storage folder and ports (see scripts/bsp-site).
     volumes:
-      - ./storage:/app/storage  # Persistent browser contexts
-      - ./tmp:/tmp               # Screenshots and artifacts
+      - ${BSP_STORAGE_DIR:-./storage}:/app/storage  # This site's saved session
+      - ${BSP_TMP_DIR:-./tmp}:/tmp                  # Screenshots and artifacts
+      - ${BSP_SHARED_DIR:-./storage/shared}:/app/shared  # CAS/Entra cookies shared by all sites
     env_file:
-      - .env
+      - ${BSP_ENV_FILE:-.env}
     environment:
       - NODE_ENV=development
       - DISPLAY=:99

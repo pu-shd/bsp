@@ -39,6 +39,33 @@ function validateConfig(env) {
     errors.push(`DEFAULT_LOGIN_URL must be an http(s) URL when set, got "${loginUrl}".`);
   }
 
+  // Session keepalive and single sign-on (see src/session.js)
+  for (const name of ['SSO_LOGIN_PATH', 'KEEPALIVE_PATH']) {
+    const value = (env[name] || '').trim();
+    if (value && (!value.startsWith('/') || value.startsWith('//'))) {
+      errors.push(`${name} must be a site path beginning with "/", got "${value}".`);
+    }
+  }
+
+  const minutes = (name, min, max) => {
+    const value = (env[name] || '').trim();
+    if (value && !(/^\d+$/.test(value) && Number(value) >= min && Number(value) <= max)) {
+      errors.push(`${name} must be a whole number from ${min} to ${max}, got "${value}".`);
+    }
+  };
+  minutes('SSO_REFRESH_MINUTES', 0, 1440);
+  minutes('KEEPALIVE_INTERVAL_MINUTES', 1, 100000); // clamped to 5-1440 at runtime, with a warning
+
+  const HOST_PATTERN = /^(\*\.)?[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$/i;
+  for (const name of ['SSO_COOKIE_DOMAINS', 'SSO_IDP_HOSTS']) {
+    const value = env[name];
+    if (value === undefined || value.trim() === '') continue;
+    const items = value.split(',').map(item => item.trim());
+    if (items.some(item => !HOST_PATTERN.test(item))) {
+      errors.push(`${name} must be a comma-separated list of host names (a leading "*." matches subdomains), got "${value}".`);
+    }
+  }
+
   return errors;
 }
 

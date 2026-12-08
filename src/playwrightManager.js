@@ -25,6 +25,15 @@ const {
   readRedirectForm,
   readRedirectSaveOutcome
 } = require('./redirects');
+const {
+  SESSION_STATES,
+  sessionSettings,
+  pickSsoCookies,
+  classifyPage,
+  classifyProbe,
+  jitteredDelay,
+  readAuthSignals
+} = require('./session');
 
 // Debug flag - set DEBUG_LOGGING=true to enable detailed logging
 const DEBUG_LOGGING = process.env.DEBUG_LOGGING === 'true';
@@ -37,8 +46,15 @@ const TIMEOUTS = {
   NETWORK_IDLE: 30000,      // Network idle timeout
   SHUTDOWN: 10000,          // Per-resource limit when tearing the browser down
   UPLOAD: 180000,           // Managed-file AJAX upload of one file
-  UPLOAD_BUTTON_GRACE: 3000 // Wait for auto-upload before clicking "Upload" ourselves
+  UPLOAD_BUTTON_GRACE: 3000, // Wait for auto-upload before clicking "Upload" ourselves
+  SSO_SIGN_IN: 60000        // Silent sign-in through the identity provider
 };
+
+// Errors that mean the browser or its driver is gone, not that a page failed
+function isBrowserGoneError(error) {
+  return /Target (page, context or browser )?(has been )?closed|Browser has been closed|browser has disconnected|has been closed/i
+    .test(String(error && error.message));
+}
 
 // Runs in the page: reports whether a managed-file upload finished or failed.
 // Returns null while the upload is still in flight.
@@ -123,7 +139,9 @@ class PlaywrightManager {
     this.keepaliveEnabled = process.env.KEEPALIVE_ENABLED !== 'false'; // Default: enabled
 
     // Validate and constrain keepalive interval (min: 5 minutes, max: 1440 minutes/24 hours)
-    const intervalMinutes = parseInt(process.env.KEEPALIVE_INTERVAL_MINUTES, 10) || 60;
+    // Default 20 minutes: short enough to keep an identity-provider login
+    // from idling out, cheap because a pass is one request when all is well
+    const intervalMinutes = parseInt(process.env.KEEPALIVE_INTERVAL_MINUTES, 10) || 20;
     this.keepaliveIntervalMinutes = Math.max(5, Math.min(1440, intervalMinutes));
     if (intervalMinutes !== this.keepaliveIntervalMinutes) {
       console.warn(`KEEPALIVE_INTERVAL_MINUTES=${intervalMinutes} out of range. Constrained to ${this.keepaliveIntervalMinutes} minutes (valid range: 5-1440)`);
@@ -133,6 +151,15 @@ class PlaywrightManager {
     this.keepaliveMaxFailures = parseInt(process.env.KEEPALIVE_MAX_FAILURES, 10) || 3; // Circuit breaker threshold
     this.keepaliveCircuitOpen = false;
     this.keepaliveLastRefresh = null; // Track last successful refresh
+    this.keepaliveRunning = false;
+    this.sessionSettings = sessionSettings();
+    this.sessionState = {
+      state: SESSION_STATES.UNCERTAIN, step: 'not checked yet', checkedAt: null, error: null,
+      lastAuthenticatedAt: null, lastProviderRefreshAt: null
+    };
+    // Provider cookies shared by every site instance (see docker-compose.yml)
+    this.sharedSsoPath = path.join(process.cwd(), 'shared', 'sso-cookies.json');
+    this.sharedSsoMtime = 0;
   }
 
   // Debug logging helper
@@ -356,13 +383,28 @@ class PlaywrightManager {
 
     await this.ensureStorageDir();
     const storageState = await this.context.storageState();
-    await fs.writeFile(this.storageStatePath, JSON.stringify(storageState, null, 2));
+    // The file holds live sign-in cookies: owner-only, written atomically
+    await this.writePrivateJson(this.storageStatePath, storageState);
+    await this.writeSharedSsoCookies(storageState).catch(error => {
+      console.warn(`Could not share sign-in cookies: ${error.message}`);
+    });
     console.log('Storage state saved');
   }
 
   async checkAuthentication() {
     if (!this.page) {
       return { authenticated: false, reason: 'No active page' };
+    }
+
+    // Ask the server first: the working page may be anywhere (about:blank
+    // after a silent sign-in on a separate page, or mid-batch)
+    if (this.context && process.env.BASE_URL) {
+      const probe = await this.probeSession().catch(error => ({ state: SESSION_STATES.UNCERTAIN, error: error.message }));
+      if (probe.state === SESSION_STATES.AUTHENTICATED) return { authenticated: true, adminAccess: true };
+      if (probe.state === SESSION_STATES.NEEDS_LOGIN) {
+        return { authenticated: false, reason: `sign-in needed (${probe.step})` };
+      }
+      // Uncertain: fall back to what the page shows
     }
 
     try {
@@ -865,102 +907,343 @@ class PlaywrightManager {
   }
 
   /**
-   * Perform a single keepalive refresh
-   * Internal method used by both automatic and manual keepalive
+   * One keepalive pass. Checks the session with a request that carries the
+   * browser's cookies, so the working page is never reloaded or navigated
+   * (a batch may be using it). When the site session has lapsed, signs in
+   * again through the identity provider on a separate page, clicking only
+   * positively identified "stay signed in" prompts. Saves the session after
+   * every confirmed pass, because the site and the provider rotate cookies.
+   *
+   * Only a definite sign-in page counts as logged out. Network errors and
+   * unreadable pages are "uncertain": the saved session is kept and the pass
+   * is retried.
+   *
+   * @returns {Promise<boolean>} true when the session is confirmed
    */
   async performKeepaliveRefresh() {
-    // Check circuit breaker
-    if (this.keepaliveCircuitOpen) {
-      console.warn(`Keepalive: Circuit breaker OPEN (${this.keepaliveConsecutiveFailures} consecutive failures). Skipping refresh.`);
-      return false;
+    if (this.keepaliveRunning) {
+      this.debugLog('Keepalive: previous pass still running; skipping');
+      return this.sessionState.state === SESSION_STATES.AUTHENTICATED;
     }
-
+    this.keepaliveRunning = true;
     try {
       if (!this.isReady()) {
         console.log('Keepalive: Browser not ready, skipping');
         return false;
       }
-
-      const baseUrl = process.env.BASE_URL;
-      if (!baseUrl) {
+      if (!process.env.BASE_URL) {
         console.log('Keepalive: BASE_URL not set, skipping');
         return false;
       }
 
-      console.log(`Keepalive: Refreshing session by navigating to ${baseUrl}`);
-      const currentUrl = this.page.url();
+      await this.recoverBrowserIfGone();
+      const result = await this.ensureSession({ refreshProvider: this.providerRefreshDue() });
+      this.recordSessionResult(result);
 
-      // Attempt navigation with retry logic
-      let retries = 3;
-      let lastError = null;
-      let success = false;
-
-      while (retries > 0 && !success) {
-        try {
-          await this.page.goto(baseUrl, { waitUntil: 'domcontentloaded', timeout: TIMEOUTS.FORM_LOAD });
-          success = true;
-        } catch (error) {
-          lastError = error;
-          retries--;
-          if (retries > 0) {
-            console.warn(`Keepalive: Navigation failed, retrying (${retries} attempts remaining)...`);
-            await new Promise(resolve => setTimeout(resolve, 2000)); // Wait 2s before retry
-          }
+      if (result.state === SESSION_STATES.AUTHENTICATED) {
+        await this.saveStorageState();
+        if (this.keepaliveConsecutiveFailures > 0) {
+          console.log(`Keepalive: Recovered after ${this.keepaliveConsecutiveFailures} uncertain checks`);
         }
-      }
-
-      if (!success) {
-        throw lastError;
-      }
-
-      // Get session cookie info
-      const cookies = await this.context.cookies();
-      const sessionCookie = cookies.find(c => c.name.includes('SESS') || c.name.includes('SSESS'));
-
-      if (sessionCookie && sessionCookie.expires > 0) {
-        const now = Date.now() / 1000;
-        const hoursUntilExpiry = Math.round((sessionCookie.expires - now) / 3600);
-        console.log(`Keepalive: Session refreshed successfully. Expires in ${hoursUntilExpiry} hours`);
-      } else {
-        console.log('Keepalive: Session refreshed (session cookie or no expiry)');
-      }
-
-      // Navigate back if we were somewhere else
-      if (currentUrl !== baseUrl) {
-        try {
-          await this.page.goto(currentUrl, { waitUntil: 'domcontentloaded', timeout: TIMEOUTS.FORM_LOAD });
-        } catch (error) {
-          console.warn(`Keepalive: Could not navigate back to ${currentUrl}: ${error.message}`);
-        }
-      }
-
-      // Success - reset failure counter and update last refresh time
-      if (this.keepaliveConsecutiveFailures > 0) {
-        console.log(`Keepalive: Recovery successful. Resetting failure counter from ${this.keepaliveConsecutiveFailures} to 0`);
         this.keepaliveConsecutiveFailures = 0;
+        this.keepaliveCircuitOpen = false;
+        this.keepaliveLastRefresh = Date.now();
+        console.log(`Keepalive: Session confirmed (${result.via})`);
+        return true;
       }
-      this.keepaliveLastRefresh = Date.now();
 
-      return true;
+      if (result.state === SESSION_STATES.NEEDS_LOGIN) {
+        // Not a failure to retry harder: a person has to sign in. Keep the
+        // saved file (its provider cookies may still help another site) and
+        // keep checking, in case another instance signs in.
+        console.warn(`Keepalive: Sign-in needed (${result.step}). Log in via noVNC, or sign in on another site instance.`);
+        return false;
+      }
 
+      this.keepaliveConsecutiveFailures++;
+      console.warn(`Keepalive: Session uncertain (${result.step}${result.error ? `: ${result.error}` : ''}); ` +
+        `attempt ${this.keepaliveConsecutiveFailures}/${this.keepaliveMaxFailures}`);
+      if (this.keepaliveConsecutiveFailures >= this.keepaliveMaxFailures) {
+        // Back off instead of stopping: a keeper that gives up sits on a
+        // dead session. The next passes still run, at a longer interval.
+        this.keepaliveCircuitOpen = true;
+        console.error(`Keepalive: ${this.keepaliveConsecutiveFailures} uncertain checks in a row; backing off`);
+      }
+      return false;
     } catch (error) {
       this.keepaliveConsecutiveFailures++;
+      this.recordSessionResult({ state: SESSION_STATES.UNCERTAIN, step: 'error', error: error.message });
       console.error(`Keepalive error (failure ${this.keepaliveConsecutiveFailures}/${this.keepaliveMaxFailures}): ${error.message}`);
-
-      // Open circuit breaker if max failures reached
-      if (this.keepaliveConsecutiveFailures >= this.keepaliveMaxFailures) {
-        this.keepaliveCircuitOpen = true;
-        console.error(`Keepalive: Circuit breaker OPENED after ${this.keepaliveConsecutiveFailures} consecutive failures. Keepalive is now disabled.`);
-        console.error('Keepalive: To recover, restart keepalive manually or reload the session.');
-      }
-
+      if (this.keepaliveConsecutiveFailures >= this.keepaliveMaxFailures) this.keepaliveCircuitOpen = true;
       return false;
+    } finally {
+      this.keepaliveRunning = false;
+    }
+  }
+
+  recordSessionResult(result) {
+    const now = new Date().toISOString();
+    this.sessionState = {
+      ...this.sessionState,
+      state: result.state,
+      step: result.step || null,
+      checkedAt: now,
+      error: result.error || null,
+      ...(result.state === SESSION_STATES.AUTHENTICATED ? { lastAuthenticatedAt: now } : {}),
+      ...(result.providerRefreshed ? { lastProviderRefreshAt: now } : {})
+    };
+  }
+
+  providerRefreshDue() {
+    const minutes = this.sessionSettings.ssoRefreshMinutes;
+    if (!minutes) return false;
+    const last = this.sessionState.lastProviderRefreshAt;
+    return !last || Date.now() - Date.parse(last) >= minutes * 60 * 1000;
+  }
+
+  /**
+   * Make sure the site session is good, signing in silently when it is not.
+   *
+   * @param {{refreshProvider?: boolean}} options - refreshProvider also takes
+   *   a round trip through the identity provider, which keeps its own login
+   *   (CAS ticket-granting cookie, Entra stay-signed-in) from idling out
+   * @returns {Promise<{state, step, via, error?, providerRefreshed?}>}
+   */
+  async ensureSession({ refreshProvider = false } = {}) {
+    const probe = await this.probeSession();
+    if (probe.state === SESSION_STATES.UNCERTAIN) return { ...probe, via: 'probe' };
+
+    if (probe.state === SESSION_STATES.AUTHENTICATED && !refreshProvider) {
+      return { ...probe, via: 'probe' };
+    }
+
+    // Logged out, or time to refresh the provider login: both go through the
+    // provider. With a live provider login this needs no prompt.
+    let signIn = await this.ssoSignIn();
+    if (signIn.state === SESSION_STATES.NEEDS_LOGIN && await this.importSharedSsoCookies({ onlyIfNewer: true })) {
+      console.log('Keepalive: Newer sign-in cookies from another site instance; trying again');
+      signIn = await this.ssoSignIn();
+    }
+
+    if (signIn.state === SESSION_STATES.AUTHENTICATED) {
+      return { ...signIn, via: probe.state === SESSION_STATES.AUTHENTICATED ? 'provider refresh' : 'silent sign-in', providerRefreshed: true };
+    }
+    if (probe.state === SESSION_STATES.AUTHENTICATED) {
+      // The site session is fine; only the provider round trip did not finish
+      return { ...probe, via: 'probe', providerError: signIn.step };
+    }
+    return { ...signIn, via: 'silent sign-in' };
+  }
+
+  /**
+   * Ask the site whether this browser is logged in: a GET of the keepalive
+   * path with the context's cookies, not following redirects.
+   */
+  async probeSession() {
+    const siteUrl = process.env.BASE_URL;
+    const { keepalivePath, ssoLoginPath, idpHosts } = this.sessionSettings;
+    try {
+      const response = await this.context.request.get(this.buildUrl(siteUrl, keepalivePath), {
+        maxRedirects: 0,
+        timeout: TIMEOUTS.NAVIGATION,
+        failOnStatusCode: false
+      });
+      const status = response.status();
+      const location = response.headers().location || null;
+      await response.dispose().catch(() => {});
+      const state = classifyProbe({ status, location }, { siteUrl, ssoLoginPath, idpHosts });
+      return { state, step: `probe HTTP ${status}` };
+    } catch (error) {
+      if (isBrowserGoneError(error)) throw error;
+      return { state: SESSION_STATES.UNCERTAIN, step: 'probe failed', error: error.message };
     }
   }
 
   /**
-   * Start internal keepalive mechanism
-   * Automatically refreshes session at configured intervals with retry logic and circuit breaker
+   * Sign in through the identity provider on a separate page. Opens the
+   * site's SSO login path and follows it back. Clicks only a positively
+   * identified "stay signed in" or "trust this browser" prompt. Any page that
+   * asks for credentials, MFA or an account choice ends the attempt: the page
+   * is left at about:blank so no half-started sign-in can send an MFA push.
+   */
+  async ssoSignIn({ timeoutMs = TIMEOUTS.SSO_SIGN_IN } = {}) {
+    const siteUrl = process.env.BASE_URL;
+    const siteHost = new URL(siteUrl).hostname;
+    const { ssoLoginPath, keepalivePath, idpHosts } = this.sessionSettings;
+    const loginUrl = new URL(this.buildUrl(siteUrl, ssoLoginPath));
+    loginUrl.searchParams.set('destination', keepalivePath);
+
+    const page = await this.context.newPage();
+    try {
+      try {
+        await page.goto(loginUrl.href, { waitUntil: 'domcontentloaded', timeout: TIMEOUTS.NAVIGATION });
+      } catch (error) {
+        if (isBrowserGoneError(error)) throw error;
+        // A slow redirect chain can outlast the first load; keep reading below
+        this.debugLog(`SSO sign-in: first load did not finish: ${error.message}`);
+      }
+
+      const deadline = Date.now() + timeoutMs;
+      let last = { state: SESSION_STATES.UNCERTAIN, step: 'loading' };
+      let clicks = 0;
+      while (Date.now() < deadline) {
+        const signals = await page.evaluate(readAuthSignals).catch(() => null);
+        if (signals) {
+          last = classifyPage({ url: page.url(), siteHost, idpHosts, signals });
+          if (last.state === SESSION_STATES.AUTHENTICATED) {
+            // Confirm with the server, not just the page
+            const probe = await this.probeSession();
+            if (probe.state === SESSION_STATES.AUTHENTICATED) return { ...probe, step: 'signed in' };
+          } else if (last.state === SESSION_STATES.NEEDS_LOGIN) {
+            await page.goto('about:blank').catch(() => {});
+            return last;
+          } else if ((last.step === 'stay-signed-in' || last.step === 'trust-browser') && clicks < 3) {
+            clicks++;
+            await this.answerStaySignedIn(page, last.step);
+          } else if (last.step === 'site' && new URL(page.url()).hostname === siteHost) {
+            // Back on the site without the logged-in marker: ask the server
+            const probe = await this.probeSession();
+            if (probe.state !== SESSION_STATES.UNCERTAIN) {
+              return probe.state === SESSION_STATES.AUTHENTICATED ? { ...probe, step: 'signed in' } : { ...probe, step: 'site-login' };
+            }
+          }
+        }
+        await page.waitForTimeout(500);
+      }
+      return { state: SESSION_STATES.UNCERTAIN, step: `timed out (${last.step})` };
+    } finally {
+      await page.close().catch(() => {});
+    }
+  }
+
+  // Click "Yes" on Microsoft's "Stay signed in?" or Duo's "trust this browser".
+  async answerStaySignedIn(page, step) {
+    try {
+      if (step === 'stay-signed-in') {
+        const remember = page.locator('#KmsijCheckbox');
+        if (await remember.count() > 0) await remember.check().catch(() => {});
+        await page.locator('#idSIButton9').click({ timeout: 5000 });
+      } else {
+        await page.locator('#trust-browser-button, button:has-text("Yes, this is my device"), button:has-text("Trust browser")')
+          .first().click({ timeout: 5000 });
+      }
+      console.log(`Keepalive: answered the ${step} prompt`);
+    } catch (error) {
+      this.debugLog(`Could not answer ${step}: ${error.message}`);
+    }
+  }
+
+  /**
+   * Relaunch the browser from the saved session when it has died (crash or
+   * killed driver). Calls on a dead browser fail with "Target closed".
+   */
+  async recoverBrowserIfGone() {
+    const gone = !this.browser || !this.browser.isConnected() || !this.context || !this.page
+      || this.page.isClosed();
+    if (!gone) return false;
+    console.warn('Keepalive: Browser or page is gone; relaunching from the saved session');
+    await this.relaunchFromSavedSession();
+    return true;
+  }
+
+  async relaunchFromSavedSession() {
+    const oldBrowser = this.browser;
+    this.browser = null;
+    this.context = null;
+    this.page = null;
+    if (oldBrowser) await withTimeout(oldBrowser.close(), TIMEOUTS.SHUTDOWN, 'browser close').catch(() => {});
+    const browser = await this.launchBrowser();
+    const storageState = JSON.parse(await fs.readFile(this.storageStatePath, 'utf8'));
+    this.context = await browser.newContext(this.buildContextOptions({ storageState }));
+    this.page = await this.context.newPage();
+  }
+
+  /**
+   * Write JSON readable only by this user, atomically (temp file + rename),
+   * so a crash never leaves half a session file.
+   */
+  async writePrivateJson(filePath, data) {
+    await fs.mkdir(path.dirname(filePath), { recursive: true });
+    const tmp = `${filePath}.${process.pid}.tmp`;
+    await fs.writeFile(tmp, JSON.stringify(data, null, 2), { mode: 0o600 });
+    await fs.rename(tmp, filePath);
+  }
+
+  /**
+   * Copy this browser's identity-provider cookies to the folder all site
+   * instances share, so a sign-in on one site rescues the others.
+   */
+  async writeSharedSsoCookies(storageState) {
+    const cookies = pickSsoCookies(storageState, this.sessionSettings.ssoCookieDomains);
+    if (cookies.length === 0) return false;
+    await this.writePrivateJson(this.sharedSsoPath, {
+      savedAt: new Date().toISOString(),
+      site: process.env.BASE_URL ? new URL(process.env.BASE_URL).hostname : null,
+      cookies
+    });
+    this.sharedSsoMtime = (await fs.stat(this.sharedSsoPath)).mtimeMs;
+    return true;
+  }
+
+  /**
+   * Add the shared identity-provider cookies to this browser.
+   *
+   * @param {{onlyIfNewer?: boolean}} options - skip when the file has not
+   *   changed since this instance last read or wrote it
+   * @returns {Promise<boolean>} true when cookies were added
+   */
+  async importSharedSsoCookies({ onlyIfNewer = false } = {}) {
+    let stat;
+    try {
+      stat = await fs.stat(this.sharedSsoPath);
+    } catch {
+      return false;
+    }
+    if (onlyIfNewer && stat.mtimeMs <= this.sharedSsoMtime) return false;
+    let shared;
+    try {
+      shared = JSON.parse(await fs.readFile(this.sharedSsoPath, 'utf8'));
+    } catch (error) {
+      console.warn(`Shared sign-in cookies unreadable: ${error.message}`);
+      return false;
+    }
+    // Never take anything but provider cookies from the shared file
+    const cookies = pickSsoCookies(shared, this.sessionSettings.ssoCookieDomains);
+    this.sharedSsoMtime = stat.mtimeMs;
+    if (cookies.length === 0 || !this.context) return false;
+    await this.context.addCookies(cookies);
+    return true;
+  }
+
+  /**
+   * Sign this instance in from the shared provider cookies, without a
+   * prompt: import them, go through the site's SSO login, save.
+   */
+  async signInFromSharedSso() {
+    if (!this.context) await this.relaunchWithoutSession();
+    const imported = await this.importSharedSsoCookies();
+    const result = await this.ssoSignIn();
+    this.recordSessionResult({ ...result, providerRefreshed: result.state === SESSION_STATES.AUTHENTICATED });
+    if (result.state === SESSION_STATES.AUTHENTICATED) await this.saveStorageState();
+    return { ...result, importedSharedCookies: imported };
+  }
+
+  async relaunchWithoutSession() {
+    const browser = await this.launchBrowser();
+    let storageState;
+    try {
+      storageState = JSON.parse(await fs.readFile(this.storageStatePath, 'utf8'));
+    } catch {
+      storageState = undefined;
+    }
+    this.context = await browser.newContext(this.buildContextOptions(storageState ? { storageState } : {}));
+    this.page = await this.context.newPage();
+  }
+
+  /**
+   * Start the keepalive. Passes run at the configured interval with +-20%
+   * jitter (so site instances do not all hit the provider at once), and
+   * twice as far apart while backing off after uncertain checks.
    */
   startKeepalive() {
     if (!this.keepaliveEnabled) {
@@ -971,24 +1254,29 @@ class PlaywrightManager {
     // Stop existing keepalive first to prevent duplicates
     this.stopKeepalive();
 
-    // Reset circuit breaker state
     this.keepaliveConsecutiveFailures = 0;
     this.keepaliveCircuitOpen = false;
 
     const intervalMs = this.keepaliveIntervalMinutes * 60 * 1000;
     console.log(`Starting internal keepalive: will refresh session every ${this.keepaliveIntervalMinutes} minutes`);
-    console.log(`Keepalive circuit breaker: max failures = ${this.keepaliveMaxFailures}`);
+    console.log(`Keepalive: backs off after ${this.keepaliveMaxFailures} uncertain checks in a row`);
 
-    // Perform immediate first refresh
+    const schedule = () => {
+      const base = this.keepaliveCircuitOpen ? intervalMs * 2 : intervalMs;
+      this.keepaliveInterval = setTimeout(async () => {
+        await this.performKeepaliveRefresh().catch(error => {
+          console.error('Keepalive: pass failed:', error.message);
+        });
+        if (this.keepaliveInterval !== null) schedule();
+      }, jitteredDelay(base));
+      if (typeof this.keepaliveInterval.unref === 'function') this.keepaliveInterval.unref();
+    };
+
     console.log('Keepalive: Performing immediate first refresh...');
     this.performKeepaliveRefresh().catch(error => {
       console.error('Keepalive: Immediate refresh failed:', error.message);
     });
-
-    // Set up periodic refresh
-    this.keepaliveInterval = setInterval(async () => {
-      await this.performKeepaliveRefresh();
-    }, intervalMs);
+    schedule();
 
     console.log('Internal keepalive started');
   }
@@ -998,20 +1286,21 @@ class PlaywrightManager {
    */
   stopKeepalive() {
     if (this.keepaliveInterval) {
-      clearInterval(this.keepaliveInterval);
+      clearTimeout(this.keepaliveInterval);
       this.keepaliveInterval = null;
       console.log('Internal keepalive stopped');
     }
   }
 
   /**
-   * Get keepalive status including circuit breaker state
+   * Keepalive and session status.
    */
   getKeepaliveStatus() {
     return {
       enabled: this.keepaliveEnabled,
       running: this.keepaliveInterval !== null,
       intervalMinutes: this.keepaliveIntervalMinutes,
+      session: { ...this.sessionState },
       circuitBreaker: {
         open: this.keepaliveCircuitOpen,
         consecutiveFailures: this.keepaliveConsecutiveFailures,
