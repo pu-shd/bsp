@@ -354,27 +354,39 @@ class PlaywrightManager {
     await this.ensureStorageDir();
     const browser = await this.launchBrowser();
 
+    let storageState;
     try {
-      // Try to load existing authenticated context
-      const storageState = JSON.parse(await fs.readFile(this.storageStatePath, 'utf8'));
-      this.context = await browser.newContext(this.buildContextOptions({ storageState }));
-      this.page = await this.context.newPage();
-      
-      // Navigate to the base URL to establish the session context
-      const baseUrl = process.env.BASE_URL;
-      if (baseUrl) {
-        console.log('Navigating to base URL after loading session:', baseUrl);
-        await this.page.goto(baseUrl, { waitUntil: 'domcontentloaded', timeout: TIMEOUTS.NAVIGATION });
-      } else {
-        console.warn('BASE_URL not set, session may not work correctly');
-      }
-      
-      console.log('Authenticated context loaded');
-      return { context: this.context, page: this.page };
+      storageState = JSON.parse(await fs.readFile(this.storageStatePath, 'utf8'));
     } catch (error) {
-      console.log('No valid storage state found, creating fresh context');
+      console.log(`No valid storage state found (${error.code || error.message}), creating fresh context`);
       return await this.createInteractiveContext();
     }
+
+    try {
+      this.context = await browser.newContext(this.buildContextOptions({ storageState }));
+      this.page = await this.context.newPage();
+    } catch (error) {
+      console.log(`Saved session could not be applied (${error.message.split('\n')[0]}), creating fresh context`);
+      return await this.createInteractiveContext();
+    }
+
+    // Open the site so the working page starts there. A slow or failed load
+    // doesn't invalidate the session: its cookies are already in the context,
+    // and the keepalive probe decides whether it still works.
+    const baseUrl = process.env.BASE_URL;
+    if (baseUrl) {
+      console.log('Navigating to base URL after loading session:', baseUrl);
+      try {
+        await this.page.goto(baseUrl, { waitUntil: 'domcontentloaded', timeout: TIMEOUTS.NAVIGATION });
+      } catch (error) {
+        console.warn(`Saved session loaded, but opening ${baseUrl} failed: ${error.message.split('\n')[0]}`);
+      }
+    } else {
+      console.warn('BASE_URL not set, session may not work correctly');
+    }
+
+    console.log('Authenticated context loaded');
+    return { context: this.context, page: this.page };
   }
 
   async saveStorageState() {
