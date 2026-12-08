@@ -220,10 +220,21 @@ describe('sync-redirects - verifyRedirect', () => {
     expect(fetchMock).toHaveBeenCalledTimes(5);
   });
 
-  test('reports network errors and bad URLs', async () => {
-    const fetchMock = vi.fn().mockRejectedValue(new Error('ECONNRESET'));
-    expect(await verifyRedirect(`https://${SITE}/a`, `${NEW}/a`, {}, fetchMock)).toBe('check failed: ECONNRESET');
+  test('retries a network error before reporting it, with its cause', async () => {
+    const error = new TypeError('fetch failed', { cause: Object.assign(new Error('other side closed'), { code: 'UND_ERR_SOCKET' }) });
+    const fetchMock = vi.fn().mockRejectedValue(error);
+    expect(await verifyRedirect(`https://${SITE}/a`, `${NEW}/a`, {}, fetchMock, { retryDelayMs: 0 }))
+      .toBe('check failed: fetch failed (UND_ERR_SOCKET: other side closed)');
+    expect(fetchMock).toHaveBeenCalledTimes(3);
     expect(await verifyRedirect('/relative', `${NEW}/a`, {}, fetchMock)).toBe('not a URL: /relative');
+  });
+
+  test('passes when a retry after a network error succeeds', async () => {
+    const fetchMock = vi.fn()
+      .mockRejectedValueOnce(new TypeError('fetch failed'))
+      .mockResolvedValueOnce(reply(301, `${NEW}/a`));
+    expect(await verifyRedirect(`https://${SITE}/a`, `${NEW}/a`, {}, fetchMock, { retryDelayMs: 0 })).toBe('');
+    expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 });
 
