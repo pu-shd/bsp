@@ -40,6 +40,12 @@ describe('skills/bsp', () => {
     expect(files.filter((f) => f.startsWith('references/')).length).toBeGreaterThanOrEqual(4);
   });
 
+  test('tells the agent a sandbox can make a running BSP look unreachable', () => {
+    const text = read('skills/bsp/SKILL.md');
+    expect(text).toMatch(/exit[s]? with code 7/);
+    expect(text).toMatch(/Do not restart BSP/);
+  });
+
   test('frontmatter uses only portable keys, with a Codex short description', () => {
     const { data } = parseFrontmatter(read('skills/bsp/SKILL.md'));
     expect(Object.keys(data).sort()).toEqual(['compatibility', 'description', 'license', 'metadata', 'name']);
@@ -219,7 +225,8 @@ describe('README', () => {
     const end = section.indexOf('\n## ', 5);
     const own = end > 0 ? section.slice(0, end) : section;
     for (const text of ['skills/bsp', '/plugin marketplace add pu-shd/bsp', '.agents/skills',
-      'gemini skills install', 'package-skill.js --check']) {
+      'gemini skills install', 'package-skill.js --check', 'ChatGPT desktop app',
+      '--agent codex --scope user', 'network_access = true']) {
       expect(own).toContain(text);
     }
     // The upload zip is disabled, so the README must not offer it.

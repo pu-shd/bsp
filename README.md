@@ -113,14 +113,27 @@ in `.claude/skills/`. Codex, Gemini CLI and other agents that read
 | Claude Code | `/plugin marketplace add pu-shd/bsp`, then `/plugin install bsp@pu-shd-bsp` (or `/plugin install bsp --marketplace pu-shd/bsp`) |
 | Codex | `gh skill install pu-shd/bsp bsp --agent codex --scope user` |
 | Gemini CLI | `gemini skills install https://github.com/pu-shd/bsp.git --path skills/bsp` |
+| ChatGPT desktop app | Select **Codex** from the menu and open your BSP clone as a local folder; the skill is in `.agents/skills`. For every folder, run `gh skill install pu-shd/bsp bsp --agent codex --scope user` once |
 | Other agents | `gh skill install pu-shd/bsp bsp --agent <agent>` (`gh skill install --help` lists them) |
 
 `gh skill` needs GitHub CLI 2.90 or later. Each of these reads the skill
 straight from this repo; nothing is published elsewhere.
 
 The skill describes running BSP, so the assistant needs a shell on a machine
-with this repo and a running instance. In a chat-only assistant it can explain
-and plan, but it can't call the API.
+with this repo and a running instance. **ChatGPT in a browser tab can't use
+it:** it has no way to reach BSP on your machine.
+
+**Allow local network access.** Codex (in the ChatGPT desktop app and the CLI)
+runs commands in a sandbox that, by default, blocks the network. That includes
+`localhost` and the Docker socket. BSP calls then fail with `curl` exit code
+7 or `permission denied ... docker.sock`, even though BSP is running. Either
+approve those commands when Codex asks, or allow network access in the
+sandbox in `~/.codex/config.toml`:
+
+```toml
+[sandbox_workspace_write]
+network_access = true
+```
 
 `node scripts/package-skill.js --check` validates the skill against the Agent
 Skills rules (name, description length, no unreferenced files). The unit tests

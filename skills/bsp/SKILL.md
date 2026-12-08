@@ -55,6 +55,11 @@ curl -s http://localhost:3001/session/keepalive/status
 - `uncertain`: the site was unreachable or answered unexpectedly. Retry
   before you assume the session is gone.
 
+If `curl` exits with code 7, or Docker says `permission denied` on its
+socket, your sandbox may be blocking local network access, even though BSP is
+running. Ask the user to approve the command or allow network access for the
+sandbox. Do not restart BSP or conclude that it is down.
+
 If no instance is running, `scripts/bsp-site up <site>` starts one. It loads
 the saved session, or signs in from another site's shared CAS or Entra
 cookies without a prompt.
