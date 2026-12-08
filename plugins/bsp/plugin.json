@@ -1,0 +1,11 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "bsp",
+  "version": "1.0.0",
+  "description": "Drive Drupal sites through BSP (Build Sites Programmatically) from a local session on Windows or macOS. Open your BSP folder in the ChatGPT desktop app, in a local Work session or Codex, and ask for the change.",
+  "extensions": {
+    "com.openai": {
+      "requires_local_executor": true
+    }
+  }
+}

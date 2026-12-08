@@ -35,3 +35,54 @@ jobs:
     - name: Run full test suite in container
       run: |
         docker compose --profile test run --rm test npm run test:all
+  # The ChatGPT desktop plugin and scripts/bsp-site.js support Windows, so the
+  # cross-platform parts run on a real Windows runner (no Docker needed).
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v7
+
+    - name: Set up Node
+      uses: actions/setup-node@v7
+      with:
+        node-version-file: .nvmrc
+        cache: npm
+
+    - name: Install dependencies
+      run: npm ci
+      env:
+        PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
+
+    - name: Run the cross-platform tests
+      shell: pwsh
+      env:
+        NODE_ENV: test
+      run: |
+        npx vitest run tests/unit/bsp-site.test.js tests/unit/install-chatgpt-plugin.test.js tests/unit/session-secrets.test.js
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+    - name: Check the plugin and the Node site script in PowerShell
+      shell: pwsh
+      run: |
+        function Expect($text, $pattern) { if ($text -notmatch $pattern) { throw "expected /$pattern/ in: $text" } }
+        node scripts/package-skill.js --check
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        Expect (node scripts/bsp-site.js --help | Out-String) 'call <site> <METHOD> <path>'
+        # A home folder that contains the checkout: the entry is added once
+        $env:USERPROFILE = Split-Path $env:GITHUB_WORKSPACE -Parent
+        Expect (node scripts/install-chatgpt-plugin.js --dry-run | Out-String) 'would add bsp@personal'
+        Expect (node scripts/install-chatgpt-plugin.js | Out-String) 'Added bsp@personal'
+        Expect (node scripts/install-chatgpt-plugin.js | Out-String) 'already listed'
+        $entry = (Get-Content (Join-Path $env:USERPROFILE '.agents/plugins/marketplace.json') | ConvertFrom-Json).plugins[0]
+        Expect $entry.source.path '^\./[^\\]+/plugins/bsp$'
+        Expect (node scripts/install-chatgpt-plugin.js --uninstall | Out-String) 'Removed bsp@personal'
+        # A home folder that does not contain the checkout: refused
+        $env:USERPROFILE = Join-Path $env:RUNNER_TEMP 'elsewhere'
+        New-Item -ItemType Directory -Force $env:USERPROFILE | Out-Null
+        $out = node scripts/install-chatgpt-plugin.js 2>&1 | Out-String
+        if ($LASTEXITCODE -eq 0) { throw 'install-chatgpt-plugin.js should fail for a clone outside home' }
+        Expect $out 'outside your home folder'
+        # That failure was expected; don't let its exit code fail the step
+        $global:LASTEXITCODE = 0

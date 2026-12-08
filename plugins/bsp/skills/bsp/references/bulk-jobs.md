@@ -7,8 +7,10 @@ root with Node 26.
 
 The pattern for every job:
 
-```bash
-export BSP_ENV_FILE=.env.<site>
+Set the site first: `export BSP_ENV_FILE=.env.<site>` in bash or zsh,
+`$env:BSP_ENV_FILE='.env.<site>'` in PowerShell. Then:
+
+```
 node examples/<script>.js <inputs>                       # 1. plan; review it
 node examples/<script>.js <inputs> --execute --limit 1   # 2. canary; check the site
 node examples/<script>.js <inputs> --execute --resume    # 3. the rest

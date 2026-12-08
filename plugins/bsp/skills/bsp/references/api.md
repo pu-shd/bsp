@@ -1,7 +1,9 @@
 # BSP REST API
 
 Base URL: `http://localhost:<BSP_API_PORT>` from the site's env file (3000
-when there is only `.env`). Requests go to one browser in order, so send them
+when there is only `.env`). The easiest way to call it on any system is
+`node scripts/bsp-site.js call <site> <METHOD> <path> [<json> | --body-file <file>]`,
+which finds the port for you. The examples below use it. Requests go to one browser in order, so send them
 one at a time. Errors come back as `{"success": false, "error": "..."}`, and
 a form the site rejects returns HTTP 422 with Drupal's message.
 
@@ -49,8 +51,8 @@ Create. BSP checks that the type exists and that the schema's required
 fields are present:
 
 ```bash
-curl -X POST -H "Content-Type: application/json" http://localhost:3001/content \
-  -d '{"contentType": "ps_events", "fields": {"title": "Talk", "status": false}}'
+node scripts/bsp-site.js call orfe POST /content --body-file new-event.json
+# new-event.json: {"contentType": "ps_events", "fields": {"title": "Talk", "status": false}}
 ```
 
 Field keys are the schema's field names (see `schemas.md`). Without a schema,
@@ -60,14 +62,19 @@ Update. Keys are raw Drupal form names, as `GET /content/detail/:nodeId`
 returns them:
 
 ```bash
-curl -X PUT -H "Content-Type: application/json" http://localhost:3001/content/123 \
-  -d '{"title": "New title", "body[0][value]": "<p>Text</p>", "status[value]": "1"}'
+node scripts/bsp-site.js call orfe PUT /content/123 --body-file changes.json
+# changes.json: {"title": "New title", "body[0][value]": "<p>Text</p>", "status[value]": "1"}
 ```
 
 The response lists `updatedFields` and `skippedFields`. A field you asked for
 that shows up in `skippedFields` was not changed. Treat that as a failure.
 
 ## Media
+
+Media takes a raw file body, which `call` doesn't send. For one file, put it
+in a folder of its own and use `examples/upload-documents.js` (see
+`bulk-jobs.md`), which works on every system. On macOS and Linux, `curl` also
+works:
 
 ```bash
 curl -X POST -H "Content-Type: application/octet-stream" --data-binary @report.pdf \
@@ -82,9 +89,9 @@ curl -X POST -H "Content-Type: application/octet-stream" --data-binary @report.p
 ## Redirects
 
 ```bash
-curl "http://localhost:3001/redirects?source=/~user/old.pdf"
-curl -X PUT -H "Content-Type: application/json" http://localhost:3001/redirects \
-  -d '{"source": "/~user/old.pdf", "destination": "https://new.example.edu/files/old.pdf"}'
+node scripts/bsp-site.js call orfe GET "/redirects?source=/~user/old.pdf"
+node scripts/bsp-site.js call orfe PUT /redirects --body-file redirect.json
+# redirect.json: {"source": "/~user/old.pdf", "destination": "https://new.example.edu/files/old.pdf"}
 ```
 
 | Field | Notes |

@@ -2,6 +2,7 @@ const { chromium } = require('playwright');
 const fs = require('fs').promises;
 const fsSync = require('fs'); // For synchronous operations like appendFileSync
 const path = require('path');
+const { randomUUID } = require('crypto');
 const { validateContentRequest } = require('./validation');
 const {
   MAX_REQUEST_BYTES,
@@ -32,7 +33,8 @@ const {
   classifyPage,
   classifyProbe,
   jitteredDelay,
-  readAuthSignals
+  readAuthSignals,
+  safeErrorMessage
 } = require('./session');
 
 // Debug flag - set DEBUG_LOGGING=true to enable detailed logging
@@ -353,27 +355,39 @@ class PlaywrightManager {
     await this.ensureStorageDir();
     const browser = await this.launchBrowser();
 
+    let storageState;
     try {
-      // Try to load existing authenticated context
-      const storageState = JSON.parse(await fs.readFile(this.storageStatePath, 'utf8'));
-      this.context = await browser.newContext(this.buildContextOptions({ storageState }));
-      this.page = await this.context.newPage();
-      
-      // Navigate to the base URL to establish the session context
-      const baseUrl = process.env.BASE_URL;
-      if (baseUrl) {
-        console.log('Navigating to base URL after loading session:', baseUrl);
-        await this.page.goto(baseUrl, { waitUntil: 'domcontentloaded', timeout: TIMEOUTS.NAVIGATION });
-      } else {
-        console.warn('BASE_URL not set, session may not work correctly');
-      }
-      
-      console.log('Authenticated context loaded');
-      return { context: this.context, page: this.page };
+      storageState = JSON.parse(await fs.readFile(this.storageStatePath, 'utf8'));
     } catch (error) {
-      console.log('No valid storage state found, creating fresh context');
+      console.log(`No valid storage state found (${error.code || error.message}), creating fresh context`);
       return await this.createInteractiveContext();
     }
+
+    try {
+      this.context = await browser.newContext(this.buildContextOptions({ storageState }));
+      this.page = await this.context.newPage();
+    } catch (error) {
+      console.log(`Saved session could not be applied (${error.message.split('\n')[0]}), creating fresh context`);
+      return await this.createInteractiveContext();
+    }
+
+    // Open the site so the working page starts there. A slow or failed load
+    // doesn't invalidate the session: its cookies are already in the context,
+    // and the keepalive probe decides whether it still works.
+    const baseUrl = process.env.BASE_URL;
+    if (baseUrl) {
+      console.log('Navigating to base URL after loading session:', baseUrl);
+      try {
+        await this.page.goto(baseUrl, { waitUntil: 'domcontentloaded', timeout: TIMEOUTS.NAVIGATION });
+      } catch (error) {
+        console.warn(`Saved session loaded, but opening ${baseUrl} failed: ${error.message.split('\n')[0]}`);
+      }
+    } else {
+      console.warn('BASE_URL not set, session may not work correctly');
+    }
+
+    console.log('Authenticated context loaded');
+    return { context: this.context, page: this.page };
   }
 
   async saveStorageState() {
@@ -399,7 +413,7 @@ class PlaywrightManager {
     // Ask the server first: the working page may be anywhere (about:blank
     // after a silent sign-in on a separate page, or mid-batch)
     if (this.context && process.env.BASE_URL) {
-      const probe = await this.probeSession().catch(error => ({ state: SESSION_STATES.UNCERTAIN, error: error.message }));
+      const probe = await this.probeSession().catch(error => ({ state: SESSION_STATES.UNCERTAIN, error: safeErrorMessage(error) }));
       if (probe.state === SESSION_STATES.AUTHENTICATED) return { authenticated: true, adminAccess: true };
       if (probe.state === SESSION_STATES.NEEDS_LOGIN) {
         return { authenticated: false, reason: `sign-in needed (${probe.step})` };
@@ -961,7 +975,7 @@ class PlaywrightManager {
       }
 
       this.keepaliveConsecutiveFailures++;
-      console.warn(`Keepalive: Session uncertain (${result.step}${result.error ? `: ${result.error}` : ''}); ` +
+      console.warn(`Keepalive: Session uncertain (${result.step}${result.error ? `: ${safeErrorMessage(result.error)}` : ''}); ` +
         `attempt ${this.keepaliveConsecutiveFailures}/${this.keepaliveMaxFailures}`);
       if (this.keepaliveConsecutiveFailures >= this.keepaliveMaxFailures) {
         // Back off instead of stopping: a keeper that gives up sits on a
@@ -972,8 +986,8 @@ class PlaywrightManager {
       return false;
     } catch (error) {
       this.keepaliveConsecutiveFailures++;
-      this.recordSessionResult({ state: SESSION_STATES.UNCERTAIN, step: 'error', error: error.message });
-      console.error(`Keepalive error (failure ${this.keepaliveConsecutiveFailures}/${this.keepaliveMaxFailures}): ${error.message}`);
+      this.recordSessionResult({ state: SESSION_STATES.UNCERTAIN, step: 'error', error: safeErrorMessage(error) });
+      console.error(`Keepalive error (failure ${this.keepaliveConsecutiveFailures}/${this.keepaliveMaxFailures}): ${safeErrorMessage(error)}`);
       if (this.keepaliveConsecutiveFailures >= this.keepaliveMaxFailures) this.keepaliveCircuitOpen = true;
       return false;
     } finally {
@@ -988,7 +1002,7 @@ class PlaywrightManager {
       state: result.state,
       step: result.step || null,
       checkedAt: now,
-      error: result.error || null,
+      error: result.error ? safeErrorMessage(result.error) : null,
       ...(result.state === SESSION_STATES.AUTHENTICATED ? { lastAuthenticatedAt: now } : {}),
       ...(result.providerRefreshed ? { lastProviderRefreshAt: now } : {})
     };
@@ -1055,7 +1069,7 @@ class PlaywrightManager {
       return { state, step: `probe HTTP ${status}` };
     } catch (error) {
       if (isBrowserGoneError(error)) throw error;
-      return { state: SESSION_STATES.UNCERTAIN, step: 'probe failed', error: error.message };
+      return { state: SESSION_STATES.UNCERTAIN, step: 'probe failed', error: safeErrorMessage(error) };
     }
   }
 
@@ -1080,7 +1094,7 @@ class PlaywrightManager {
       } catch (error) {
         if (isBrowserGoneError(error)) throw error;
         // A slow redirect chain can outlast the first load; keep reading below
-        this.debugLog(`SSO sign-in: first load did not finish: ${error.message}`);
+        this.debugLog(`SSO sign-in: first load did not finish: ${safeErrorMessage(error)}`);
       }
 
       const deadline = Date.now() + timeoutMs;
@@ -1129,7 +1143,7 @@ class PlaywrightManager {
       }
       console.log(`Keepalive: answered the ${step} prompt`);
     } catch (error) {
-      this.debugLog(`Could not answer ${step}: ${error.message}`);
+      this.debugLog(`Could not answer ${step}: ${safeErrorMessage(error)}`);
     }
   }
 
@@ -1164,9 +1178,16 @@ class PlaywrightManager {
    */
   async writePrivateJson(filePath, data) {
     await fs.mkdir(path.dirname(filePath), { recursive: true });
-    const tmp = `${filePath}.${process.pid}.tmp`;
-    await fs.writeFile(tmp, JSON.stringify(data, null, 2), { mode: 0o600 });
-    await fs.rename(tmp, filePath);
+    // A unique name per write: saves can overlap within one process, and
+    // instances in different containers (often the same pid) share a folder.
+    const tmp = `${filePath}.${process.pid}.${randomUUID()}.tmp`;
+    try {
+      await fs.writeFile(tmp, JSON.stringify(data, null, 2), { mode: 0o600 });
+      await fs.rename(tmp, filePath);
+    } catch (error) {
+      await fs.rm(tmp, { force: true }).catch(() => {});
+      throw error;
+    }
   }
 
   /**

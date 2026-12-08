@@ -4,7 +4,7 @@
 
 - Setup from a fresh checkout
 - One instance per site
-- `scripts/bsp-site`
+- `scripts/bsp-site.js`
 - Sign-in and keepalive
 - Session states and what to do
 
@@ -16,8 +16,8 @@ cd bsp
 git submodule update --init      # if cloned without --recurse-submodules
 ```
 
-You need Docker with `docker-compose`, Node 26 (for the example scripts on
-the host), and an SSH key that can read `pu-shd/bsp` and
+You need Docker with `docker-compose` (Docker Desktop on Windows and macOS),
+Node 26 (for `scripts/bsp-site.js` and the example scripts), and an SSH key that can read `pu-shd/bsp` and
 `pu-orfe/bsp-site-schemas` (the `schemas/sites` submodule). The repo does not
 contain env files or saved sessions. Recreate them per site.
 
@@ -48,11 +48,15 @@ BSP_TMP_DIR=./tmp/orfe
 The example scripts read the env file named by `BSP_ENV_FILE` (default
 `.env`) to find the API port and site:
 
-```bash
-BSP_ENV_FILE=.env.orfe node examples/sync-redirects.js --map redirect-map.csv
+```
+BSP_ENV_FILE=.env.orfe node examples/sync-redirects.js --map redirect-map.csv      # bash, zsh
+$env:BSP_ENV_FILE='.env.orfe'; node examples/sync-redirects.js --map redirect-map.csv   # PowerShell
 ```
 
-## `scripts/bsp-site`
+## `scripts/bsp-site.js`
+
+Run it as `node scripts/bsp-site.js <command>` in bash, zsh or PowerShell.
+On macOS and Linux, `scripts/bsp-site <command>` does the same.
 
 | Command | What it does |
 |---------|--------------|
@@ -63,16 +67,17 @@ BSP_ENV_FILE=.env.orfe node examples/sync-redirects.js --map redirect-map.csv
 | `sso <site>` | Sign in from the shared SSO cookies (`POST /login/sso`) |
 | `status [site]` | Session state of one site or every site |
 | `down <site>` | Stop and remove the instance; the saved session in its storage folder stays |
+| `call <site> <METHOD> <path> [<json> \| --body-file <file>]` | Send one API request and print the reply; exits 1 on HTTP 400 or above |
 
-Put `--dry-run` before the command (`scripts/bsp-site --dry-run up orfe`)
-to print the `docker-compose` and `curl` commands without running them. Rerunning `up`
+Put `--dry-run` before the command (`node scripts/bsp-site.js --dry-run up orfe`)
+to print the `docker-compose` commands and API calls without running them. Rerunning `up`
 on a running site is safe.
 
 ## Sign-in and keepalive
 
-- **First sign-in is manual.** Run `scripts/bsp-site login <site>`. Give the
+- **First sign-in is manual.** Run `node scripts/bsp-site.js login <site>`. Give the
   user the noVNC URL (`http://localhost:<BSP_NOVNC_PORT>/vnc.html`). They
-  complete CAS or Entra and Duo there. Then run `scripts/bsp-site save <site>`.
+  complete CAS or Entra and Duo there. Then run `node scripts/bsp-site.js save <site>`.
 - **Other sites follow without a prompt.** Saving copies only the identity
   provider's cookies (CAS ticket-granting cookie, Entra stay-signed-in, Duo
   trusted browser) to `storage/shared/sso-cookies.json`. `up` or `sso` on

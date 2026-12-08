@@ -2,7 +2,7 @@
 name: bsp
 description: Operate BSP (Build Sites Programmatically), a Dockerised Playwright service that drives Drupal admin forms over a local REST API. Use when creating, updating, exporting or bulk-importing Drupal content, uploading files as media, managing URL redirects, editing Layout Builder blocks, running one BSP instance per site with a shared CAS or Entra sign-in, or reading and checking BSP site schemas (bsp-site-schemas).
 license: MIT
-compatibility: Needs a clone of the BSP repo, Docker with docker-compose, Node 26, and network access to the Drupal site and the local BSP API (localhost). A person must sign in once through noVNC.
+compatibility: Runs on macOS, Linux or Windows (PowerShell) in a local session with a shell, such as Claude Code, Codex, or the ChatGPT desktop app's local Work or Codex view. Needs a clone of the BSP repo, Docker with docker-compose, Node 26, and network access to localhost. A person signs in once through noVNC.
 metadata:
   short-description: Drive Drupal sites through BSP's API and site schemas
   repository: https://github.com/pu-shd/bsp
@@ -28,8 +28,10 @@ permissions and revisions apply as if a person had clicked.
    the rest with the script's resume option (`--resume`, or `--skip <n>` for
    `import-csv.js`).
 3. **One instance per site.** Each Drupal site has its own env file
-   (`.env.<site>`), ports and saved session. Point a script at a site with
-   `BSP_ENV_FILE=.env.<site>`. Confirm `BASE_URL` before you change anything.
+   (`.env.<site>`), ports and saved session. Point a script at a site with the
+   `BSP_ENV_FILE` environment variable: `BSP_ENV_FILE=.env.orfe node ...` in
+   bash or zsh, `$env:BSP_ENV_FILE='.env.orfe'; node ...` in PowerShell.
+   Confirm `BASE_URL` before you change anything.
 4. **Keep secrets out of git and chat.** `.env*`, `storage/` (saved sessions
    and the shared SSO cookies) and run reports are gitignored. Do not print
    cookie values or paste them into messages.
@@ -39,28 +41,35 @@ permissions and revisions apply as if a person had clicked.
 
 ## First steps in a session
 
-```bash
-cd bsp                                   # the BSP clone
-scripts/bsp-site list                    # configured sites (.env.<site>)
-scripts/bsp-site status                  # session state of each running site
-curl -s http://localhost:3001/health     # API port comes from the site's env file
-curl -s http://localhost:3001/session/keepalive/status
+Work in the user's BSP clone. If you aren't already there, ask where it is.
+Every command below works the same in bash, zsh and Windows PowerShell:
+
 ```
+node scripts/bsp-site.js list                     # configured sites (.env.<site>)
+node scripts/bsp-site.js status                   # session state of each site
+node scripts/bsp-site.js call orfe GET /health    # any API call, by site name
+```
+
+`call <site> <METHOD> <path> [<json>]` sends one request to that site's
+instance and prints the JSON reply. It exits 1 on HTTP 400 or above. Put a
+request body in a file and pass `--body-file <file>` instead of quoting JSON
+on the command line, especially in PowerShell.
 
 `session.state` is one of:
 
 - `authenticated`: ready to work.
-- `needs-login`: a person must sign in. Run `scripts/bsp-site login <site>`,
-  have them use the printed noVNC URL, then run `scripts/bsp-site save <site>`.
+- `needs-login`: a person must sign in. Run
+  `node scripts/bsp-site.js login <site>`, have them use the printed noVNC
+  URL, then run `node scripts/bsp-site.js save <site>`.
 - `uncertain`: the site was unreachable or answered unexpectedly. Retry
   before you assume the session is gone.
 
-If `curl` exits with code 7, or Docker says `permission denied` on its
-socket, your sandbox may be blocking local network access, even though BSP is
-running. Ask the user to approve the command or allow network access for the
+If a call says `no BSP instance answered`, `curl` exits with code 7, or
+Docker says `permission denied` on its socket, your sandbox may be blocking
+local network access, even though BSP is running. Ask the user to approve the command or allow network access for the
 sandbox. Do not restart BSP or conclude that it is down.
 
-If no instance is running, `scripts/bsp-site up <site>` starts one. It loads
+If no instance is running, `node scripts/bsp-site.js up <site>` starts one. It loads
 the saved session, or signs in from another site's shared CAS or Entra
 cookies without a prompt.
 
@@ -68,7 +77,7 @@ cookies without a prompt.
 
 | Task | Use | Reference |
 |------|-----|-----------|
-| Start, stop, sign in or check a site instance | `scripts/bsp-site` | `references/sites-and-sessions.md` |
+| Start, stop, sign in or check a site instance | `node scripts/bsp-site.js` | `references/sites-and-sessions.md` |
 | One content item: read, create, update | `GET/POST/PUT /content` | `references/api.md` |
 | Many nodes from a CSV | `examples/import-csv.js` and a field mapping | `references/bulk-jobs.md` |
 | Site content out to a CSV | `examples/export-csv.js` | `references/bulk-jobs.md` |

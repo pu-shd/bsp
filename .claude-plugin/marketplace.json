@@ -5,7 +5,7 @@
   "plugins": [
     {
       "name": "bsp",
-      "source": "./",
+      "source": "./plugins/bsp",
       "description": "Drive Drupal sites through BSP's REST API, example scripts and site schemas",
       "version": "1.0.0"
     }

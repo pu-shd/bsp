@@ -14,7 +14,7 @@ An API for the Drupal UI when the actual API is MIA.
 - **CSV Import/Export**: Mapping-driven import, filtered export, and reproducible scheduling
 - **File Uploads**: Bulk-upload a folder as Drupal media, zipping what the site refuses, with a URL report
 - **Redirects**: Create or update URL redirects (Redirect module) in bulk from a CSV, and check each old URL lands
-- **Agent Skill**: [`skills/bsp`](#-use-with-an-ai-assistant) teaches Claude Code, Codex, Gemini and other CLI agents to drive BSP safely
+- **AI assistants**: a [plugin and Agent Skill](#-use-with-an-ai-assistant) teach the ChatGPT desktop app (Windows and macOS), Claude Code, Codex and Gemini to drive BSP safely
 
 ## Quick Start
 
@@ -95,16 +95,62 @@ curl -X PUT -H "Content-Type: application/json" \
 
 ## 🤖 Use with an AI assistant
 
-The repo ships an [Agent Skill](https://agentskills.io/specification) in
-[`skills/bsp/`](skills/bsp/SKILL.md). It teaches an assistant to run BSP
-safely: site instances and sign-in, the API, the bulk scripts (dry run, then a
-canary, then the rest), redirects, uploads and site schemas. The skill never
-handles passwords. A person still signs in through noVNC.
+The repo ships a plugin, [`plugins/bsp`](plugins/bsp), whose
+[Agent Skill](https://agentskills.io/specification)
+([`skills/bsp`](plugins/bsp/skills/bsp/SKILL.md)) teaches an assistant to
+run BSP safely: site instances and sign-in, the API, the bulk scripts (dry
+run, then a canary, then the rest), redirects, uploads and site schemas. The
+skill never handles passwords. A person still signs in through noVNC.
 
-**Working inside this repo:** nothing to install. Claude Code finds the skill
-in `.claude/skills/`. Codex, Gemini CLI and other agents that read
-`.agents/skills/` find it there. Both are links to `skills/bsp`, so edit only
-`skills/bsp`.
+The assistant runs BSP's commands for you, so it needs a local session with
+a shell on a machine that has this repo and Docker. **ChatGPT in a browser tab
+can't use it:** it has no way to reach BSP on your machine. Every route below
+reads the plugin straight from this repo or your clone; nothing is published.
+
+### ChatGPT desktop app (Windows and macOS)
+
+1. Install Docker Desktop, Node 26 and Git, clone this repo **inside your home
+   folder** (for example `Documents`), and set up a site as in
+   [One instance per site](#one-instance-per-site).
+2. In the clone, run:
+
+   ```
+   node scripts/install-chatgpt-plugin.js
+   ```
+
+   This adds BSP to your personal plugin list,
+   `~/.agents/plugins/marketplace.json` (`%USERPROFILE%\.agents\plugins\` on
+   Windows). It keeps any other entries. Use `--dry-run` to preview it, or
+   `--uninstall` to remove it.
+3. Restart the ChatGPT desktop app, open **Plugins**, and install **bsp** from
+   the **Personal** marketplace.
+4. Start a **local** Work session (or the Codex view), open your BSP clone as
+   the folder, and ask for the change, for example "check the session on
+   orfe".
+
+If you use the Codex CLI, `codex plugin marketplace add <clone>` followed by
+`codex plugin add bsp@bsp-local` does the same, and also works for a clone
+outside your home folder.
+
+**Allow local network access.** Codex runs commands in a sandbox that, by
+default, blocks the network, including `localhost` and the Docker socket.
+That applies in the ChatGPT desktop app and in the CLI. BSP calls then fail
+with `no BSP instance answered`, `curl` exit code 7 or `permission denied ...
+docker.sock`, even though BSP is running. Either approve those commands when
+asked, or allow network access in `~/.codex/config.toml`:
+
+```toml
+[sandbox_workspace_write]
+network_access = true
+```
+
+### Other assistants
+
+**Working inside this repo:** nothing to install on macOS or Linux. Claude
+Code finds the skill in `.claude/skills/`. Codex, Gemini CLI and other agents
+that read `.agents/skills/` find it there. Both are links to
+`plugins/bsp/skills/bsp`, so edit only that folder. (Windows checkouts turn
+these links into plain files; use the plugin instead.)
 
 **Using it from another project:**
 
@@ -112,28 +158,10 @@ in `.claude/skills/`. Codex, Gemini CLI and other agents that read
 |-----------|-----|
 | Claude Code | `/plugin marketplace add pu-shd/bsp`, then `/plugin install bsp@pu-shd-bsp` (or `/plugin install bsp --marketplace pu-shd/bsp`) |
 | Codex | `gh skill install pu-shd/bsp bsp --agent codex --scope user` |
-| Gemini CLI | `gemini skills install https://github.com/pu-shd/bsp.git --path skills/bsp` |
-| ChatGPT desktop app | Select **Codex** from the menu and open your BSP clone as a local folder; the skill is in `.agents/skills`. For every folder, run `gh skill install pu-shd/bsp bsp --agent codex --scope user` once |
+| Gemini CLI | `gemini skills install https://github.com/pu-shd/bsp.git --path plugins/bsp/skills/bsp` |
 | Other agents | `gh skill install pu-shd/bsp bsp --agent <agent>` (`gh skill install --help` lists them) |
 
-`gh skill` needs GitHub CLI 2.90 or later. Each of these reads the skill
-straight from this repo; nothing is published elsewhere.
-
-The skill describes running BSP, so the assistant needs a shell on a machine
-with this repo and a running instance. **ChatGPT in a browser tab can't use
-it:** it has no way to reach BSP on your machine.
-
-**Allow local network access.** Codex (in the ChatGPT desktop app and the CLI)
-runs commands in a sandbox that, by default, blocks the network. That includes
-`localhost` and the Docker socket. BSP calls then fail with `curl` exit code
-7 or `permission denied ... docker.sock`, even though BSP is running. Either
-approve those commands when Codex asks, or allow network access in the
-sandbox in `~/.codex/config.toml`:
-
-```toml
-[sandbox_workspace_write]
-network_access = true
-```
+`gh skill` needs GitHub CLI 2.90 or later.
 
 `node scripts/package-skill.js --check` validates the skill against the Agent
 Skills rules (name, description length, no unreferenced files). The unit tests
@@ -1217,20 +1245,27 @@ BSP_STORAGE_DIR=./storage/orfe
 BSP_TMP_DIR=./tmp/orfe
 ```
 
-```bash
-scripts/bsp-site up orfe          # start; load the saved session or sign in from shared cookies
-scripts/bsp-site login orfe       # first time only: log in via noVNC ...
-scripts/bsp-site save orfe        # ... then save
-scripts/bsp-site up kornhauser    # signs in from orfe's shared CAS login, no prompt
-scripts/bsp-site status           # session state of every site
-scripts/bsp-site down kornhauser
 ```
+node scripts/bsp-site.js up orfe          # start; load the saved session or sign in from shared cookies
+node scripts/bsp-site.js login orfe       # first time only: log in via noVNC ...
+node scripts/bsp-site.js save orfe        # ... then save
+node scripts/bsp-site.js up kornhauser    # signs in from orfe's shared CAS login, no prompt
+node scripts/bsp-site.js status           # session state of every site
+node scripts/bsp-site.js call orfe GET /content?limit=5   # any API call, by site name
+node scripts/bsp-site.js down kornhauser
+```
+
+These work the same in bash, zsh and Windows PowerShell. On macOS and Linux,
+`scripts/bsp-site` is a shorthand for `node scripts/bsp-site.js`. `call`
+prints the JSON reply and exits 1 on HTTP 400 or above. Pass a request body
+as one JSON argument, or with `--body-file <file>` to avoid quoting it in
+PowerShell. Put `--dry-run` before any command to see what it would do.
 
 Each instance runs as its own Compose project (`bsp-<site>`). When an
 instance saves its session, it copies the identity provider's cookies (and
 nothing else) to `./storage/shared/sso-cookies.json`. Those are the CAS
 ticket-granting cookie, Entra's stay-signed-in cookies and Duo's
-trusted-browser cookies. `POST /login/sso` (`scripts/bsp-site sso <site>`)
+trusted-browser cookies. `POST /login/sso` (`node scripts/bsp-site.js sso <site>`)
 signs an instance in from that file without a prompt. It returns 409 when a
 person has to log in first. The shared file gets into every site, so keep
 `storage/` private. It is ignored by git.
@@ -1815,10 +1850,12 @@ If you use the Python examples, also run `conda env create -f environment.yml`.
 │   ├── batch-processor.js / .py   # Pagination and aggregation examples
 │   ├── mappings/                  # Field mapping specs
 │   └── templates/                 # Starter CSV files (see its README)
-├── skills/bsp/                    # Agent Skill (linked from .claude/skills and .agents/skills)
-├── .claude-plugin/                # Claude Code marketplace entry for the skill
+├── plugins/bsp/                   # Plugin: skills/bsp is the Agent Skill (linked from .claude/skills and .agents/skills)
+├── .claude-plugin/                # Claude Code marketplace entry for plugins/bsp
+├── .agents/plugins/               # ChatGPT/Codex marketplace entry for plugins/bsp
 ├── scripts/
-│   ├── bsp-site                   # One BSP instance per site
+│   ├── bsp-site.js                # One BSP instance per site (bsp-site: bash shorthand)
+│   ├── install-chatgpt-plugin.js  # List the plugin in the ChatGPT desktop app
 │   └── package-skill.js           # Validate the skill (--check)
 ├── schemas/                       # Content type field schemas
 │   └── sites/                     # Site-specific schemas (submodule; media uploads only)

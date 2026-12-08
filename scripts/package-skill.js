@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Validate the BSP agent skill (skills/bsp) and package it as a zip for
+ * Validate the BSP agent skill (plugins/bsp/skills/bsp) and package it as a zip for
  * assistants that take skill uploads (ChatGPT, claude.ai).
  *
  * Usage: node scripts/package-skill.js --check
@@ -24,7 +24,7 @@ const path = require('path');
 const { createZip } = require('../src/zip');
 
 const ROOT = path.join(__dirname, '..');
-const SKILL_DIR = path.join(ROOT, 'skills', 'bsp');
+const SKILL_DIR = path.join(ROOT, 'plugins', 'bsp', 'skills', 'bsp');
 const DEFAULT_OUT = path.join(ROOT, 'dist', 'bsp-skill.zip');
 // Fixed timestamp so repeat runs produce identical archives.
 const FIXED_MTIME = new Date(2026, 0, 1, 0, 0, 0);
@@ -42,7 +42,9 @@ const KNOWN_KEYS = new Set(['name', 'description', 'license', 'compatibility', '
  * `key: value` pairs and one level of `metadata` string pairs. Anything else
  * is an error, so an unsupported construct can't slip through unvalidated.
  */
-function parseFrontmatter(text) {
+function parseFrontmatter(raw) {
+  // Windows checkouts may have CRLF line endings
+  const text = raw.replace(/\r\n/g, '\n');
   const match = /^---\n([\s\S]*?)\n---\n/.exec(text);
   if (!match) throw new Error('SKILL.md must start with --- frontmatter ---');
   const data = {};
