@@ -101,3 +101,72 @@ describe('PlaywrightManager - media upload', () => {
     });
   });
 });
+
+describe('PlaywrightManager - media save survives a late navigation', () => {
+  const contextDestroyed = () =>
+    new Error('page.evaluate: Execution context was destroyed, most likely because of a navigation');
+
+  function savedPage({ failReads }) {
+    let saveReads = 0;
+    const button = {
+      count: vi.fn().mockResolvedValue(1),
+      click: vi.fn().mockResolvedValue(undefined),
+      setInputFiles: vi.fn().mockResolvedValue(undefined),
+      isVisible: vi.fn().mockResolvedValue(false)
+    };
+    let url = 'https://kornhauser.princeton.edu/media/add/document';
+    return {
+      goto: vi.fn().mockResolvedValue(undefined),
+      url: vi.fn(() => url),
+      waitForSelector: vi.fn().mockResolvedValue(undefined),
+      waitForLoadState: vi.fn().mockResolvedValue(undefined),
+      waitForFunction: vi.fn(async () => { url = 'https://kornhauser.princeton.edu/admin/content/media'; }),
+      locator: vi.fn().mockReturnValue({ first: () => button }),
+      evaluate: vi.fn(async (fn) => {
+        if (fn.name === 'readManagedFileState') {
+          return { ok: true, fid: '5', href: 'https://kornhauser.princeton.edu/files/documents/a.pdf' };
+        }
+        if (fn.name === 'readMediaSaveOutcome') {
+          saveReads++;
+          if (saveReads <= failReads) throw contextDestroyed();
+          return { errors: [], status: 'Document a has been created.', mediaLink: 'https://kornhauser.princeton.edu/media/931/edit' };
+        }
+        return undefined;
+      })
+    };
+  }
+
+  beforeEach(() => {
+    process.env.BASE_URL = 'https://kornhauser.princeton.edu';
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    delete process.env.BASE_URL;
+  });
+
+  test('retries reading the result page after Drupal navigates again', async () => {
+    const manager = new PlaywrightManager();
+    manager.page = savedPage({ failReads: 1 });
+    manager.updateFormFields = vi.fn().mockResolvedValue({ updated: [], skipped: [] });
+
+    const result = await manager.uploadMedia('document', { filename: 'a.pdf', buffer: Buffer.from('%PDF') });
+
+    expect(result).toMatchObject({
+      success: true, mediaId: 931, fileUrl: 'https://kornhauser.princeton.edu/files/documents/a.pdf'
+    });
+  });
+
+  test('when the result page never settles, says the media may have been saved', async () => {
+    const manager = new PlaywrightManager();
+    manager.page = savedPage({ failReads: 99 });
+    manager.updateFormFields = vi.fn().mockResolvedValue({ updated: [], skipped: [] });
+
+    const result = await manager.uploadMedia('document', { filename: 'a.pdf', buffer: Buffer.from('%PDF') });
+
+    expect(result.success).toBe(false);
+    expect(result.error).toMatch(/may have been saved/);
+    expect(result.possiblySaved).toBe(true);
+  });
+});

@@ -302,6 +302,12 @@ async function verifyUrl(url, headers = extraHeaders()) {
 function rowFromResult(base, result, prepared) {
   const notes = prepared.note ? [prepared.note] : [];
 
+  if (result && result.possiblySaved) {
+    // Save was sent but the result could not be read: never retry blindly
+    notes.push(result.error);
+    return { ...base, status: 'unverified', note: notes.join('; ') };
+  }
+
   if (!result || !result.success) {
     notes.push((result && result.error) || 'unknown error');
     return { ...base, status: 'failed', note: notes.join('; ') };
@@ -325,12 +331,15 @@ function rowFromResult(base, result, prepared) {
 }
 
 /**
- * Rows already uploaded in an earlier report, keyed by file, for --resume.
+ * Rows an earlier run already settled, keyed by file, for --resume: uploads,
+ * and "unverified" saves that must be checked by hand rather than re-sent.
  */
 function readUploadedRows(reportPath) {
   if (!fs.existsSync(reportPath)) return new Map();
   const { rows } = parseCSV(fs.readFileSync(reportPath, 'utf8'));
-  return new Map(rows.filter(row => row.status === 'uploaded').map(row => [row.file, row]));
+  return new Map(rows
+    .filter(row => row.status === 'uploaded' || row.status === 'unverified')
+    .map(row => [row.file, row]));
 }
 
 function writeReport(reportPath, rows) {
@@ -418,7 +427,7 @@ async function main() {
   }
 
   const rows = [];
-  const counts = { uploaded: 0, planned: 0, failed: 0, skipped: 0, resumed: 0 };
+  const counts = { uploaded: 0, planned: 0, failed: 0, skipped: 0, unverified: 0, resumed: 0 };
   let attempted = 0;
 
   for (let i = 0; i < files.length; i++) {
@@ -428,9 +437,15 @@ async function main() {
     const label = `[${i + 1}/${files.length}] ${rel}`;
 
     if (previous.has(rel)) {
-      rows.push(previous.get(rel));
-      counts.resumed++;
-      console.log(`${label} ... already uploaded`);
+      const earlier = previous.get(rel);
+      rows.push(earlier);
+      if (earlier.status === 'unverified') {
+        counts.unverified++;
+        console.log(`${label} ... UNVERIFIED in the earlier run; check the site, then fix the report row`);
+      } else {
+        counts.resumed++;
+        console.log(`${label} ... already uploaded`);
+      }
       continue;
     }
 
@@ -499,7 +514,9 @@ async function main() {
 
     rows.push(row);
     counts[row.status]++;
-    console.log(row.status === 'uploaded' ? (row.url || `media ${row.media_id}`) : `FAILED (${row.note})`);
+    console.log(row.status === 'uploaded'
+      ? (row.url || `media ${row.media_id}`)
+      : `${row.status.toUpperCase()} (${row.note})`);
     writeReport(reportPath, rows);
 
     if (options.delayMs > 0 && i < files.length - 1) await sleep(options.delayMs);
@@ -512,11 +529,12 @@ async function main() {
   else console.log(`Would upload: ${counts.planned}`);
   if (counts.resumed) console.log(`Already uploaded: ${counts.resumed}`);
   console.log(`Failed:   ${counts.failed}`);
+  if (counts.unverified) console.log(`Unverified (may have saved; check before retrying): ${counts.unverified}`);
   console.log(`Skipped:  ${counts.skipped}`);
   console.log(`\nReport written to ${reportPath}`);
   if (!options.execute) console.log('Dry run complete - nothing uploaded. Re-run with --execute to upload.');
 
-  if (counts.failed > 0) process.exit(1);
+  if (counts.failed > 0 || counts.unverified > 0) process.exit(1);
 }
 
 if (require.main === module) {

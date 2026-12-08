@@ -1983,6 +1983,7 @@ class PlaywrightManager {
    * @returns {Promise<Object>} { success, mediaId, fileUrl, ... } or { success: false, error }
    */
   async uploadMedia(mediaType, { filename, buffer, name, published } = {}) {
+    let saveClicked = false;
     try {
       if (!this.page) {
         throw new Error('No active page for media upload');
@@ -2073,6 +2074,7 @@ class PlaywrightManager {
       // save with a redirect, or re-renders the form when validation fails.
       await this.page.evaluate(() => { window.__bspBeforeSave = true; });
       await saveButton.click();
+      saveClicked = true;
 
       try {
         await this.page.waitForFunction(
@@ -2085,7 +2087,7 @@ class PlaywrightManager {
       }
 
       const redirectUrl = this.page.url();
-      const outcome = await this.page.evaluate(readMediaSaveOutcome);
+      const outcome = await this.evaluateSettled(readMediaSaveOutcome);
 
       if (onAddForm(redirectUrl)) {
         const detail = outcome.errors.length > 0 ? outcome.errors.join(' ') : 'the form did not save';
@@ -2101,7 +2103,7 @@ class PlaywrightManager {
         await this.page.goto(this.buildUrl(baseUrl, `media/${mediaId}/edit`), {
           waitUntil: 'domcontentloaded', timeout: TIMEOUTS.NAVIGATION
         });
-        const href = await this.page.evaluate(readManagedFileLink);
+        const href = await this.evaluateSettled(readManagedFileLink);
         fileUrl = href ? new URL(href, baseUrl).href : null;
       }
 
@@ -2120,7 +2122,36 @@ class PlaywrightManager {
         schema: schema ? `sites/${new URL(baseUrl).hostname}/${mediaType}.json` : null
       };
     } catch (error) {
+      if (saveClicked && !/^Save failed:/.test(error.message)) {
+        // Save went through to Drupal; only reading the result failed
+        return {
+          success: false,
+          possiblySaved: true,
+          mediaType,
+          filename,
+          error: `${error.message}. The media may have been saved; check the site before retrying.`
+        };
+      }
       return { success: false, mediaType, filename, error: error.message };
+    }
+  }
+
+  /**
+   * page.evaluate that survives the page navigating underneath it, as Drupal
+   * does when it redirects more than once after a save. Retries after the new
+   * page loads.
+   */
+  async evaluateSettled(fn, arg, attempts = 3) {
+    for (let attempt = 1; ; attempt++) {
+      try {
+        return await this.page.evaluate(fn, arg);
+      } catch (error) {
+        const navigated = /Execution context was destroyed|Cannot find context with specified id|frame was detached/i
+          .test(error.message);
+        if (!navigated || attempt >= attempts) throw error;
+        this.debugLog(`Page navigated during evaluate (attempt ${attempt}); retrying after load`);
+        await this.page.waitForLoadState('load', { timeout: TIMEOUTS.NAVIGATION }).catch(() => {});
+      }
     }
   }
 
@@ -2137,7 +2168,7 @@ class PlaywrightManager {
     let clickedUpload = false;
 
     while (Date.now() - started < timeoutMs) {
-      const state = await this.page.evaluate(readManagedFileState);
+      const state = await this.evaluateSettled(readManagedFileState);
       if (state) return state;
 
       if (!clickedUpload && Date.now() - started >= TIMEOUTS.UPLOAD_BUTTON_GRACE) {
