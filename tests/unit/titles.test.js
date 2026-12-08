@@ -16,6 +16,7 @@ const {
   titleFromPdfLines,
   looksLikeBodyText,
   joinSmallCaps,
+  stripTags,
   decodeEntities
 } = require('../../src/titles');
 
@@ -138,6 +139,23 @@ describe('PDF titles', () => {
     expect(titleFromPdfLines(body)).toBe('');
   });
 
+  test('ignores giant watermark letters and finds the title on a sparse page', () => {
+    const lines = parseBboxLines(bbox([
+      ['Causal Price Discrimination: An', 128, 18], ['T', 200, 95], ['Analysis of the Healthcare Costs', 146, 18],
+      ['F', 295, 86], ['Zhuyi (Judy) Sun', 350, 10], ['A', 380, 98], ['Advisor: Alain L. Kornhauser', 373, 10],
+      ['Submitted in partial fulfillment', 466, 10], ['Princeton University', 562, 10], ['June 2014', 677, 10]
+    ]));
+    expect(titleFromPdfLines(lines)).toBe('Causal Price Discrimination: An Analysis of the Healthcare Costs');
+  });
+
+  test('a short title page still counts as standing out', () => {
+    const lines = parseBboxLines(bbox([
+      ['Measuring Automated', 412, 63], ['Vehicle Safety', 466, 63], ['Forging a Framework', 537, 24],
+      ['Laura Fraade-Blanar, Marjory S. Blumenthal', 597, 15], ['C O R P O R AT I O N', 748, 5]
+    ]));
+    expect(titleFromPdfLines(lines)).toBe('Measuring Automated Vehicle Safety');
+  });
+
   test('extractTitle skips a library cover sheet, and reads pdfinfo when needed', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bsp-titles-'));
     const file = path.join(dir, 'thesis.pdf');
@@ -193,7 +211,8 @@ describe('title clean-up', () => {
   test.each([
     'PowerPoint Presentation', 'Microsoft Word - draft.doc', 'Slide 1', 'Untitled document', 'report_final.pdf',
     'Confidential', 'www.lara.prd.fr', 'Received: by soil.Princeton.EDU', 'Page 1', 'JANUARY 2015',
-    'DOT HS 812 013', 'Equivalent Word Count – 5,425', '12', ''
+    'DOT HS 812 013', 'Equivalent Word Count – 5,425', '12', '',
+    'A M E R I C A NAC A D E M Y O FAC TUA R I E S'
   ])('rejects %j', (title) => {
     expect(cleanTitle(title)).toBe('');
   });
@@ -240,5 +259,20 @@ describe('readZipEntries', () => {
 
   test('rejects data that is not a zip', () => {
     expect(() => readZipEntries(Buffer.from('not a zip archive at all, sorry'))).toThrow(/Not a zip/);
+  });
+});
+
+describe('stripTags', () => {
+  test('leaves no tag or bracket behind, even from nested input', () => {
+    expect(stripTags('<scr<x>ipt>alert(1)</scr<x>ipt>')).not.toMatch(/[<>]/);
+    expect(stripTags('<b>Bold</b> text').replace(/\s+/g, ' ').trim()).toBe('Bold text');
+  });
+
+  test('Word runs split mid-word still join without spaces', () => {
+    const doc = createZip([{
+      name: 'word/document.xml',
+      data: Buffer.from('<w:p><w:pPr><w:pStyle w:val="Title"/></w:pPr><w:r><w:t>N</w:t></w:r><w:r><w:t xml:space="preserve">ew Jersey</w:t></w:r></w:p>')
+    }]);
+    expect(titleFromDocx(doc).title).toBe('New Jersey');
   });
 });

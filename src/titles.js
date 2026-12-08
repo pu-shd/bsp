@@ -61,6 +61,20 @@ function decodeEntities(text) {
     .replace(/&amp;/g, '&');
 }
 
+/**
+ * Plain text of a markup fragment. Strips tags until none are left, so nested
+ * input like "<scr<x>ipt>" cannot leave a tag behind, then drops stray brackets.
+ */
+function stripTags(markup) {
+  let text = String(markup);
+  let previous;
+  do {
+    previous = text;
+    text = text.replace(/<[^<>]*>/g, ' ');
+  } while (text !== previous);
+  return text.replace(/[<>]/g, ' ');
+}
+
 function safeCodePoint(code) {
   try {
     return String.fromCodePoint(code);
@@ -92,11 +106,18 @@ function cleanTitle(raw) {
   return isUsableTitle(title) ? title : '';
 }
 
+function letterCount(text) {
+  return (String(text).match(/\p{L}/gu) || []).length;
+}
+
 function isUsableTitle(title) {
-  const letters = (title.match(/\p{L}/gu) || []).length;
+  const letters = letterCount(title);
   if (letters < 3) return false;
   // A lone word ("Confidential", "Invitation") says less than the file name
   if (!/\s/.test(title)) return false;
+  // Letter-spaced text ("A M E R I C A N") that could not be rejoined
+  const tokens = title.split(' ');
+  if (tokens.length >= 6 && tokens.filter(token => token.length === 1).length / tokens.length > 0.5) return false;
   return !JUNK_TITLES.some(pattern => pattern.test(title));
 }
 
@@ -126,7 +147,8 @@ function joinSmallCaps(text) {
  * is short enough not to be a paragraph.
  */
 function firstMeaningfulLine(text) {
-  const lines = String(text).split(/\r?\n/).map(line => line.replace(/\s+/g, ' ').trim()).filter(Boolean);
+  const lines = String(text).split(/\r?\n/).map(line => line.replace(/\s+/g, ' ').trim())
+    .filter(line => letterCount(line) >= 2 || /\d/.test(line));
   for (let i = 0; i < lines.length; i++) {
     let candidate = lines[i];
     // "CITY OF THE" / "FUTURE": a title broken across lines
@@ -231,7 +253,8 @@ function titleFromDocx(buffer) {
   const paragraphs = (documentXml.match(/<w:p\b[\s\S]*?<\/w:p>/g) || []).map(paragraph => ({
     style: (paragraph.match(/<w:pStyle\b[^>]*\bw:val="([^"]+)"/) || [])[1] || '',
     text: decodeEntities((paragraph.match(/<w:t\b[^>]*>[\s\S]*?<\/w:t>/g) || [])
-      .map(run => run.replace(/<[^>]+>/g, '')).join(''))
+      // Inner text of each run; XML escapes "<", so any bracket left is junk
+      .map(run => run.replace(/^<w:t\b[^>]*>/, '').replace(/<\/w:t>$/, '').replace(/[<>]/g, '')).join(''))
   }));
 
   for (const style of [/^Title$/i, /^Heading ?1$/i]) {
@@ -262,7 +285,7 @@ function parseBboxLines(xhtml) {
   return (xhtml.match(/<line\b[^>]*>[\s\S]*?<\/line>/g) || []).map(line => {
     const attr = name => parseFloat((line.match(new RegExp(`\\b${name}="([\\d.]+)"`)) || [])[1]);
     const words = (line.match(/<word\b[^>]*>[\s\S]*?<\/word>/g) || [])
-      .map(word => decodeEntities(word.replace(/<[^>]+>/g, '')));
+      .map(word => decodeEntities(stripTags(word)).trim());
     return { text: words.join(' '), yMin: attr('yMin'), yMax: attr('yMax'), height: attr('yMax') - attr('yMin') };
   }).filter(line => line.text.trim() && Number.isFinite(line.height));
 }
@@ -272,14 +295,18 @@ function parseBboxLines(xhtml) {
  * type clearly stands out from the body text.
  */
 function titleFromPdfLines(lines) {
-  const candidates = lines.filter(line => cleanTitle(line.text));
+  let candidates = lines.filter(line => cleanTitle(line.text));
   if (candidates.length === 0) return '';
 
-  const heights = candidates.map(line => line.height).sort((a, b) => a - b);
-  const median = heights[Math.floor(heights.length / 2)];
-  const largest = heights[heights.length - 1];
-  if (candidates.length > 1 && largest < median * 1.2) return '';
+  // The largest type must stand out: it may cover at most half of the
+  // page's lines (all of them, not just candidates), else it is body text.
+  // Lines with under three letters (watermark letters, page numbers) do not count
+  const wordy = lines.filter(line => letterCount(line.text) >= 3);
+  const largest = Math.max(...candidates.map(line => line.height));
+  const inLargest = wordy.filter(line => line.height >= largest * 0.9).length;
+  if (wordy.length > 1 && inLargest > wordy.length / 2) return '';
 
+  candidates = candidates.filter(line => letterCount(line.text) >= 3);
   const startIndex = candidates.findIndex(line => line.height >= largest * 0.9);
   const picked = [candidates[startIndex]];
   for (let i = startIndex + 1; i < candidates.length; i++) {
@@ -329,7 +356,7 @@ async function titleFromPdf(file, runner) {
 
 function titleFromHtml(buffer) {
   const html = buffer.toString('utf8');
-  const strip = text => cleanTitle(decodeEntities(text.replace(/<[^>]+>/g, ' ')));
+  const strip = text => cleanTitle(decodeEntities(stripTags(text)));
   const titleTag = html.match(/<title\b[^>]*>([\s\S]*?)<\/title>/i);
   const title = titleTag && strip(titleTag[1]);
   if (title) return { title, source: 'HTML title' };
@@ -421,5 +448,6 @@ module.exports = {
   titleFromPdfLines,
   looksLikeBodyText,
   joinSmallCaps,
+  stripTags,
   decodeEntities
 };
