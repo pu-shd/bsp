@@ -13,6 +13,7 @@ An API for the Drupal UI when the actual API is MIA.
 - **Layout Builder**: Read and bulk-edit placed blocks, staged then published in one commit
 - **CSV Import/Export**: Mapping-driven import, filtered export, and reproducible scheduling
 - **File Uploads**: Bulk-upload a folder as Drupal media, zipping what the site refuses, with a URL report
+- **Redirects**: Create or update URL redirects (Redirect module) in bulk from a CSV, and check each old URL lands
 
 ## Quick Start
 
@@ -115,6 +116,9 @@ curl -X PUT -H "Content-Type: application/json" \
 | `/content/:nodeId` | PUT | Update content by node ID | Yes |
 | **Media** ||||
 | `/media/:mediaType` | POST | Upload one file as new media (raw body) | Yes |
+| **Redirects** ||||
+| `/redirects?source=<path>` | GET | Find the redirects for an old URL or path | Yes |
+| `/redirects` | PUT | Create a redirect, or point the existing one at a new destination | Yes |
 | **Layout Builder** ||||
 | `/layout/:nodeId/blocks` | GET | List blocks placed in a node's layout | Yes |
 | `/layout/:nodeId/block/:delta/:region/:uuid` | GET | Read a block's configuration | Yes |
@@ -865,6 +869,109 @@ call; the site's own cap is usually lower.
 ```
 
 A file the site rejects returns HTTP 422 with Drupal's message in `error`.
+
+---
+
+## ↪️ Redirects
+
+BSP can manage URL redirects through the contrib Redirect module's admin
+pages (`/admin/config/search/redirect`). The module's forms are the same on
+every site, so no site schema is needed. Set `BASE_URL` to the site that
+should answer the old URLs, and log in as a user who may administer redirects.
+
+Matching follows the module: letter case is ignored, and so is a trailing
+slash on the request. BSP stores the source percent-decoded and without
+leading or trailing slashes (a source stored with a trailing slash would never
+match), and trims the slash from an existing source when it updates one. So
+`http://site/%7Euser/a%20b.pdf`, `/~user/a b.pdf` and `/~User/A B.pdf/` are
+one redirect. Query strings are not supported.
+
+### Create or update one redirect
+
+```bash
+curl -X PUT -H "Content-Type: application/json" http://localhost:3000/redirects \
+  -d '{"source": "/~user/old.pdf", "destination": "https://new.example.edu/files/old.pdf"}'
+```
+
+| Field | Notes |
+|-------|-------|
+| `source` | Old URL or path on the `BASE_URL` site (required) |
+| `destination` | Absolute http(s) URL, or a site path beginning with `/` (required) |
+| `statusCode` | 300-305 or 307 (default: 301) |
+| `enabled` | Default: `true` |
+| `keep` | Destination prefixes: an existing redirect that points under one of them is left alone (`"action": "kept"`) |
+
+If no redirect has the source, one is created. If one does, it is pointed at
+the destination. The response says which, in `action`: `created`, `updated`,
+`unchanged` or `kept`, with the redirect `id` and any `previousDestination`. A
+failed save returns HTTP 422 with Drupal's message in `error`. When Save was
+sent but the result could not be read, the response has `possiblySaved: true`;
+check the site before retrying.
+
+`GET /redirects?source=/~user/old.pdf` lists the matching redirects without
+changing anything.
+
+### Bulk redirects from a CSV
+
+`examples/sync-redirects.js` reads a CSV of old and new URLs (default columns
+`old_url` and `new_url`) and sends one redirect per distinct source path. When
+the CSV has a `status` column, only rows with status `redirect` are sent (change
+this with `--only`); the others are reported as skipped, with their status and
+`note` as the reason. Rows that give one path two destinations fail rather
+than guess.
+
+After each redirect is saved, every old URL in its group is requested and
+followed through same-site hops (such as http to https) to confirm it lands on
+the destination.
+
+```bash
+# 1. See what would be sent
+node examples/sync-redirects.js --map redirect-map.csv
+
+# 2. Canary one path
+node examples/sync-redirects.js --map redirect-map.csv --execute --limit 1
+
+# 3. The rest, skipping what the report already lists as done
+node examples/sync-redirects.js --map redirect-map.csv --execute --resume \
+  --keep-existing-to https://new.example.edu
+```
+
+The report (`redirect-report.csv`) has one row per CSV row:
+
+| Column | Meaning |
+|--------|---------|
+| `old_url` | Old URL from the CSV |
+| `source_path` | The path Drupal matches |
+| `new_url` | Destination |
+| `status` | `created`, `updated`, `unchanged`, `kept`, `skipped`, `failed`, `planned` (dry run) or `unverified` |
+| `redirect_id` | The redirect's id (`/admin/config/search/redirect/edit/<id>`) |
+| `previous_destination` | Where an updated or kept redirect pointed before |
+| `verified` | `yes` when the old URL lands on the destination, `no` when not |
+| `note` | Reason for a skip or failure, and anything else worth checking |
+
+The script exits non-zero if any row failed, is unverified, or did not land on
+its destination.
+
+| Option | Description |
+|--------|-------------|
+| `--map <csv>` | CSV of redirects (required) |
+| `--site <host>` | Site the old URLs belong to (default: the `BASE_URL` host); rows for other hosts are skipped |
+| `--from-column`, `--to-column` | Old URL and destination columns (default: `old_url`, `new_url`) |
+| `--status-column <name>`, `--only <value>` | Send only rows with this status (default: `status` column, value `redirect`) |
+| `--keep-existing-to <url>` | Leave existing redirects to this prefix alone (repeatable) |
+| `--status-code <n>` | Redirect status (default: 301) |
+| `--execute` | Change the site (default is a dry run) |
+| `--limit <n>` | Only the first n paths that need sending |
+| `--resume` | Skip rows the report already lists as done |
+| `--delay <ms>` | Delay between redirects (default: 1000) |
+| `--report <path>` | CSV report path (default: `redirect-report.csv`) |
+| `--no-verify` | Skip requesting each old URL |
+| `--verify-only` | Only check the report's old URLs again, without `--map` and without changing the site |
+| `--api <url>` | API base URL |
+
+A CDN may keep serving a cached 404 for an old URL for a while after its
+redirect is created. Run `--verify-only` once the cache has expired to update
+the `verified` column.
 
 ---
 
