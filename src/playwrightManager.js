@@ -2056,9 +2056,16 @@ class PlaywrightManager {
         ? await this.updateFormFields(updates, schema)
         : { updated: [], skipped: [] };
 
-      const saveButton = this.page.locator(
+      // Prefer the media form's own Save: a search block elsewhere on the page
+      // can also carry data-drupal-selector="edit-submit".
+      const saveSelector = [
+        `form[id^="media-${mediaType.replace(/_/g, '-')}-add-form"] [data-drupal-selector="edit-submit"]`,
         '[data-drupal-selector="edit-submit"], input[type="submit"][value="Save"], button[type="submit"]:has-text("Save")'
-      ).first();
+      ];
+      let saveButton = this.page.locator(saveSelector[0]).first();
+      if (await saveButton.count() === 0) {
+        saveButton = this.page.locator(saveSelector[1]).first();
+      }
       if (await saveButton.count() === 0) {
         throw new Error(`Could not find the Save button on the ${mediaType} form`);
       }

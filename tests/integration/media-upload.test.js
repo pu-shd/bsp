@@ -15,6 +15,9 @@ const ALLOWED = ['pdf', 'zip'];
 
 const FORM = (error = '') => `<!DOCTYPE html>
 <html><body>
+<form id="search-block-form" action="/search" method="get">
+  <input name="keys"><input type="submit" data-drupal-selector="edit-submit" value="Search">
+</form>
 ${error ? `<div class="messages messages--error" role="alert">${error}</div>` : ''}
 <form id="media-document-add-form" method="post" action="/media/add/document">
   <input name="name[0][value]" type="text">
