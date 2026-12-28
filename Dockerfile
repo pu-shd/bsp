@@ -1,5 +1,5 @@
 # Multi-stage build for Drupal UI automation platform
-FROM node:26.13.0-bookworm@sha256:fa52d1669505e29b58c042875b1d65c229e0787a3610fd52869b22b68e480853 AS base
+FROM node:26.15.1-bookworm@sha256:46b1474ea201f33d5e7e48161021d9951de265d886ec0e638ebfb430ac3e84be AS base
 
 # Install system dependencies for headful browser and VNC
 RUN apt-get update && apt-get install -y \
